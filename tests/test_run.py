@@ -3,6 +3,7 @@ import unittest
 
 from tests.harness import DroverCase, assistant_line
 
+TRIM = ["--disallowedTools", "Artifact,SendFeedback,ReportFindings,ScheduleWakeup,ListAgents,Agent"]
 LEAN = ["--tools", "Bash,Read,Edit,Write,Glob,Grep,ToolSearch,WebFetch,WebSearch", "--strict-mcp-config"]
 
 
@@ -95,7 +96,7 @@ class Options(DroverCase):
 
     def test_effort_is_passed_and_recorded(self):
         out = self.spawn("a", "--effort", "high")
-        self.assertEqual(self.argv("a"), ["--permission-mode", "auto", "-n", "a", "--effort", "high"])
+        self.assertEqual(self.argv("a"), ["--permission-mode", "auto", "-n", "a", "--effort", "high"] + TRIM)
         self.assertEqual(self.entry("a")["effort"], "high")
         self.assertIn("effort high", out)
 
@@ -104,24 +105,24 @@ class Options(DroverCase):
 
     def test_scout_preset_is_haiku_with_low_effort(self):
         self.spawn("a", "--preset", "scout")
-        self.assertEqual(self.argv("a"), ["--permission-mode", "auto", "-n", "a", "--model", "haiku", "--effort", "low"])
+        self.assertEqual(self.argv("a"), ["--permission-mode", "auto", "-n", "a", "--model", "haiku", "--effort", "low"] + TRIM)
         self.assertEqual((self.entry("a")["model"], self.entry("a")["effort"]), ("haiku", "low"))
 
     def test_build_preset_is_sonnet_with_medium_effort(self):
         self.spawn("a", "--preset", "build")
-        self.assertEqual(self.argv("a")[-4:], ["--model", "sonnet", "--effort", "medium"])
+        self.assertEqual(self.argv("a")[-6:-2], ["--model", "sonnet", "--effort", "medium"])
 
     def test_explicit_flags_override_the_preset(self):
         self.spawn("a", "--preset", "scout", "--model", "sonnet", "--effort", "high")
-        self.assertEqual(self.argv("a")[-4:], ["--model", "sonnet", "--effort", "high"])
+        self.assertEqual(self.argv("a")[-6:-2], ["--model", "sonnet", "--effort", "high"])
         self.spawn("b", "--preset", "build", "--effort", "max")
-        self.assertEqual(self.argv("b")[-4:], ["--model", "sonnet", "--effort", "max"])
+        self.assertEqual(self.argv("b")[-6:-2], ["--model", "sonnet", "--effort", "max"])
         self.spawn("c", "--preset", "build", "--model", "haiku")
-        self.assertEqual(self.argv("c")[-4:], ["--model", "haiku", "--effort", "medium"])
+        self.assertEqual(self.argv("c")[-6:-2], ["--model", "haiku", "--effort", "medium"])
 
     def test_preset_applies_to_run(self):
         self.ok("run", "a", "x", "--preset", "scout", "--keep")
-        self.assertEqual(self.argv("a")[-4:], ["--model", "haiku", "--effort", "low"])
+        self.assertEqual(self.argv("a")[-6:-2], ["--model", "haiku", "--effort", "low"])
 
     def test_lean_tools_adds_the_flags(self):
         out = self.spawn("a", "--tools", "lean")
@@ -133,18 +134,33 @@ class Options(DroverCase):
         self.ok("run", "a", "x", "--tools", "lean", "--keep")
         self.assertEqual(self.argv("a")[-3:], LEAN)
 
-    def test_default_has_no_lean_flags_and_no_extra_registry_keys(self):
-        self.spawn("a")
-        self.assertNotIn("--tools", self.argv("a"))
-        self.assertNotIn("--strict-mcp-config", self.argv("a"))
-        self.assertNotIn("tools", self.entry("a"))
+    def test_default_is_trimmed(self):
+        out = self.spawn("a")
+        self.assertEqual(self.argv("a"), ["--permission-mode", "auto", "-n", "a"] + TRIM)
+        self.assertEqual(self.entry("a")["tools"], "trim")
+        self.assertIn("(auto, default model, trim tools)", out)
         self.assertNotIn("effort", self.entry("a"))
+
+    def test_trim_is_the_same_as_the_default(self):
+        out = self.spawn("a", "--tools", "trim")
+        self.assertEqual(self.argv("a")[-2:], TRIM)
+        self.assertIn("trim tools", out)
+
+    def test_full_passes_no_tool_flags(self):
+        out = self.spawn("a", "--tools", "full")
+        self.assertEqual(self.argv("a"), ["--permission-mode", "auto", "-n", "a"])
+        self.assertEqual(self.entry("a")["tools"], "full")
+        self.assertIn("full tools", out)
+
+    def test_trim_on_run(self):
+        self.ok("run", "a", "x", "--keep")
+        self.assertEqual(self.argv("a")[-2:], TRIM)
 
     def test_every_brief_carries_the_output_note(self):
         self.spawn("a")
         self.assertIn("first 1,500 characters", self.brief("a"))
 
-    def test_only_lean_is_accepted(self):
+    def test_only_known_sets_are_accepted(self):
         self.assertIn("invalid choice", self.refused("spawn", "a", "x", "--tools", "Bash"))
 
     def test_help_says_what_lean_loses(self):
@@ -153,7 +169,8 @@ class Options(DroverCase):
             flat = " ".join(out.split())
             self.assertIn("cannot use Agent, Skill", flat)
             self.assertIn("any MCP server", flat)
-            self.assertIn("Never the default", flat)
+            self.assertIn("cannot use Artifact, SendFeedback", flat)
+            self.assertIn("Use --tools full", flat)
 
     def test_brief_tells_the_pane_not_to_poll(self):
         self.spawn("a")

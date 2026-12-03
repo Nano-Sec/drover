@@ -17,6 +17,8 @@ class Doctor(DroverCase):
         out = self.ok("doctor")
         self.assertIn("PASS auto mode: a test pane started in auto mode", out)
         self.assertIn("PASS input box", out)
+        self.assertIn("PASS trim tools", out)
+        self.assertEqual(self.fake()["start_argv"][next(iter(self.fake()["start_argv"]))][-2], "--disallowedTools")
         self.assertTrue(out.rstrip().endswith("drover is ready"), out)
         self.assertNotIn("fix:", out)
 
@@ -53,8 +55,15 @@ class Doctor(DroverCase):
         out = self.refused("doctor")
         self.assertIn("FAIL auto mode: claude did not start", out)
         self.assertIn("SKIP input box", out)
-        self.assertIn("1 of 9 checks failed", out)
+        self.assertIn("1 of 10 checks failed", out)
         self.assertEqual(list(self.fake()["panes"]), [PRIMARY])
+
+    def test_trim_flags_rejected_fails_with_a_fix(self):
+        self.change(lambda s: s["start"].update({"*": "reject_trim"}))
+        out = self.refused("doctor")
+        self.assertIn("FAIL trim tools", out)
+        self.assertIn("use --tools full", out)
+        self.assertIn("PASS auto mode", out)
 
     def test_unreadable_footer_fails(self):
         self.start("no_footer")
