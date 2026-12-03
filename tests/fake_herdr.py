@@ -190,6 +190,8 @@ def agent_cmd(state, verb, args):
         name, pid = pos[0], flags["--pane"]
         behaviour = state["start"].get(name, state["start"].get("*", "ok"))
         state["start_argv"][name] = flags["--"]
+        if behaviour == "reject_trim" and "--disallowedTools" in flags["--"]:
+            behaviour = "fail"
         if behaviour == "fail":
             fail(command, "agent_start_failed", "agent did not become ready")
         pane = state["panes"].get(pid)

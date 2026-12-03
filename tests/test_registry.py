@@ -4,6 +4,9 @@ import json, os, subprocess, unittest
 from tests.harness import HELPER, DroverCase, PRIMARY, assistant_line
 
 
+TRIM = ["--disallowedTools", "Artifact,SendFeedback,ReportFindings,ScheduleWakeup,ListAgents,Agent"]
+
+
 class Sandbox(DroverCase):
     def test_refuses_to_run_outside_herdr(self):
         env = {k: v for k, v in self.env.items() if not k.startswith("HERDR_")}
@@ -36,7 +39,7 @@ class Spawn(DroverCase):
         self.assertEqual(e["pane"], "w1:p2")
         self.assertEqual(e["session"], "session-1")
         self.assertEqual((e["cwd"], e["mode"], e["model"], e["group"]), (self.work, "manual", "haiku", None))
-        self.assertIn("alpha started in w1:p2, the primary tab (manual, haiku), session session-1", out)
+        self.assertIn("alpha started in w1:p2, the primary tab (manual, haiku, trim tools), session session-1", out)
 
     def test_registry_file_is_named_after_the_pane(self):
         self.spawn("alpha")
@@ -44,9 +47,9 @@ class Spawn(DroverCase):
 
     def test_passes_claude_its_arguments(self):
         self.spawn("alpha", "--model", "haiku")
-        self.assertEqual(self.fake()["start_argv"]["alpha"], ["--permission-mode", "auto", "-n", "alpha", "--model", "haiku"])
+        self.assertEqual(self.fake()["start_argv"]["alpha"], ["--permission-mode", "auto", "-n", "alpha", "--model", "haiku"] + TRIM)
         self.spawn("beta")
-        self.assertEqual(self.fake()["start_argv"]["beta"], ["--permission-mode", "auto", "-n", "beta"])
+        self.assertEqual(self.fake()["start_argv"]["beta"], ["--permission-mode", "auto", "-n", "beta"] + TRIM)
 
     def test_brief_says_who_it_is_and_what_to_do(self):
         self.spawn("alpha", brief="Audit the login flow.")

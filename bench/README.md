@@ -130,3 +130,18 @@ Arm B, task t4 only, 1 run, sonnet primary, helper and SKILL.md from main after 
 Findings: no gain on this task, and the difference is within what one run can show. t4's pane reports are short, so nothing is cut, and each pane takes 3 or 4 turns, so short-output rules have little to act on. The longer SKILL.md adds to the primary's prompt. These changes target long sessions with long reports and noisy test runs, which this benchmark does not contain. Do not claim savings from them. Pane first prompts were 37.8k, against 39.1k in Part 3.
 
 Also measured on 2026-11-22, Haiku, first prompt of an interactive pane: default 39.2k, `--strict-mcp-config` 36.9k, lean 11.5k. Dropping only MCP servers saves too little to offer as a flag.
+
+## Part 5: trimming unused tools (measured, 2026-12-03)
+
+Claude Code 2.1.335, Haiku, real interactive pane, first prompt tokens, one pane per row. Raw rows: `results/part5_haiku.jsonl`.
+
+| tool set | first prompt tokens |
+|---|---|
+| default (full) | 38.3k |
+| `--disallowedTools Artifact` | 30.2k |
+| plus SendFeedback, ReportFindings, ScheduleWakeup, ListAgents | 25.0k |
+| plus Agent (this is `--tools trim`) | 22.1k |
+
+Caveat: a trimmed pane's cold cost can be higher than the default's (for example $0.0045 against $0.0039), because a different tool list cannot reuse the cache that other sessions built. Warm, it is lower ($0.0027 against $0.0033).
+
+Still to come: a Sonnet live check and a rerun of t4 with trimmed panes (the primary will fill these in).

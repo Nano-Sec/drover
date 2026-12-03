@@ -12,7 +12,7 @@ Run everything through the helper:
 ```bash
 H="${CLAUDE_SKILL_DIR}/drover"
 $H run <name> "<brief>" [spawn options] [--keep] [--timeout ms] [--full]  # spawn, wait, print the result, close: one pane, one command
-$H spawn <name> "<brief>" [--model sonnet] [--effort low|medium|high|xhigh|max] [--preset scout|build] [--tools lean] [--mode manual] [--cwd <path>] [--tab "<label>"] [--label "<text>"] [--worktree [branch]] [--keep]
+$H spawn <name> "<brief>" [--model sonnet] [--effort low|medium|high|xhigh|max] [--preset scout|build] [--tools lean|trim|full] [--mode manual] [--cwd <path>] [--tab "<label>"] [--label "<text>"] [--worktree [branch]] [--keep]
 $H send <name> "<message>"     # steer a subagent, works mid-task
 $H wrapup [names...] [--force] # ask subagents to commit and write a handoff, default all
 $H wait <name> [name...] [--close] [--full] # blocks until all settle, or one is blocked, then prints each result or prompt
@@ -28,7 +28,14 @@ $H doctor                      # check the setup and say how to fix what fails, 
 
 The helper sits next to this file. Shell variables may not carry over between Bash calls, so set `H` in each command.
 
-Pass `-` as the brief or message to read it from stdin, which is best for multi-line text. Put `--worktree` after the brief, since it takes an optional branch. `--preset scout` is haiku with low effort and `--preset build` is sonnet with medium effort, and an explicit `--model` or `--effort` overrides it. `--tools lean` is opt-in only: it starts the pane with just Bash, Read, Edit, Write, Glob, Grep, ToolSearch, WebFetch, WebSearch and no MCP servers. Such a pane cannot use Agent, Skill, AskUserQuestion, Artifact, Monitor, TaskStop, ScheduleWakeup, cron or worktree tools, or any MCP server, so use it only for plain file, shell, and web work. Give `rename` a tab label or `--pane`, not both.
+Pass `-` as the brief or message to read it from stdin, which is best for multi-line text. Put `--worktree` after the brief, since it takes an optional branch. `--preset scout` is haiku with low effort and `--preset build` is sonnet with medium effort, and an explicit `--model` or `--effort` overrides it. Give `rename` a tab label or `--pane`, not both.
+
+**Tool sets.** A pane is trimmed by default: it drops Artifact, SendFeedback, ReportFindings, ScheduleWakeup, ListAgents, and Agent, which makes its first prompt smaller. Choose at spawn, in this order:
+- The user's words first (for example "give it full tools", "it needs to publish").
+- `--tools full` if the pane must publish an artifact, run /code-review or another skill that reports through ReportFindings, use /loop or wake itself later, or start its own native subagents.
+- `--tools lean` for plain file, shell, and web work where cost matters most (no Skill, AskUserQuestion, Monitor, or MCP servers either).
+- Otherwise keep the default.
+A pane cannot gain tools after it starts. If it reports a missing tool, run `wrapup` on it, close it, and respawn with the same name and `--tools full` (handoff and worktree carry over).
 
 ## Keep the primary small
 

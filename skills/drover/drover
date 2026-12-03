@@ -58,6 +58,11 @@ LEAN_TOOLS = ["--tools", "Bash,Read,Edit,Write,Glob,Grep,ToolSearch,WebFetch,Web
 LEAN_LOSES = ("a lean pane cannot use Agent, Skill, AskUserQuestion, Artifact, Monitor, TaskStop, ScheduleWakeup, "
               "cron or worktree tools, or any MCP server. It keeps Bash, the file tools, web tools through ToolSearch, "
               "typed slash commands, and CLAUDE.md")
+TRIM_TOOLS = ["--disallowedTools", "Artifact,SendFeedback,ReportFindings,ScheduleWakeup,ListAgents,Agent"]
+TRIM_LOSES = ("a trimmed pane cannot use Artifact, SendFeedback, ReportFindings, ScheduleWakeup, ListAgents, or Agent, "
+              "so it cannot publish an artifact, run /code-review, use /loop, or start its own subagents. It keeps "
+              "everything else, including MCP servers. Use --tools full for those")
+TOOL_FLAGS = {"lean": LEAN_TOOLS, "trim": TRIM_TOOLS, "full": []}
 REPORT_CHARS = 1500  # characters of a final message that wait and run print
 MULTI_SLICE = 5000  # milliseconds between looks when waiting on several panes
 
@@ -764,7 +769,7 @@ def deliver(name, timeout_ms):
 def start_claude(name, pane, mode, model, effort=None, tools=None):
     native = ["--permission-mode", mode, "-n", name] + (["--model", model] if model else [])
     native += ["--effort", effort] if effort else []
-    native += LEAN_TOOLS if tools == "lean" else []
+    native += TOOL_FLAGS[tools or "full"]
     return herdr("agent", "start", name, "--kind", "claude", "--pane", pane,
                  "--timeout", "45000", "--", *native, check=False)
 
@@ -837,6 +842,7 @@ def spawn(a):
     if os.path.isfile(handoff):
         brief = HANDOFF_NOTE.format(path=handoff, text=paste(handoff)) + brief
     cwd = os.path.abspath(a.cwd or os.getcwd())
+    a.tools = a.tools or "trim"
     wt, fresh, how = None, False, ""
     reattached = False
     if a.worktree is not None:
@@ -868,8 +874,7 @@ def spawn(a):
              "label": label}
     if effort:
         entry["effort"] = effort
-    if a.tools:
-        entry["tools"] = a.tools
+    entry["tools"] = a.tools
     if a.keep:
         entry["pinned"] = True
     if wt:
@@ -886,7 +891,7 @@ def spawn(a):
             mode = recheck_auto(a.name, session) or mode
     where = f"tab '{group}'" if group else "the primary tab"
     print(f"{a.name} started in {pane}, {where} ({mode}, {model or 'default model'}"
-          f"{', effort ' + effort if effort else ''}{', ' + a.tools + ' tools' if a.tools else ''}), session {session or 'pending'}")
+          f"{', effort ' + effort if effort else ''}, {a.tools} tools), session {session or 'pending'}")
     if wt:
         print(f"worktree {how}: {worktree_line(wt)}")
         if reattached:
@@ -1587,24 +1592,30 @@ def check_transcript_format():
 
 def probe():
     """Open a throwaway Claude pane and read it, sending no prompt, so it costs no tokens and
-    leaves no transcript. It starts Claude the way spawn does, so auto mode being unavailable is
-    a warning as long as the fallback works. Returns (auto check, input box check) as
-    (ok, detail, fix) tuples."""
+    leaves no transcript. It starts Claude the way spawn does, with the trim tools, so auto mode
+    being unavailable is a warning as long as the fallback works. Returns (auto check, input box
+    check, trim check) as (ok, detail, fix) tuples."""
     update = "update drover. Until then send refuses without --force"
+    trim = True, "a test pane started with the trim tool flags, reported a session id, and showed an input box", None
     name = f"drover-doctor-{os.getpid()}"
     with locked(SPAWN_LOCK):
         pane = split(PRIMARY, rects(PRIMARY)[PRIMARY], os.getcwd())
         try:
-            started, used = start_in_pane(name, pane, "auto", None)
+            started, used = start_in_pane(name, pane, "auto", None, None, "trim")
+            if not started:
+                started, used = start_in_pane(name, pane, "auto", None, None, "full")
+                trim = (False, "a test pane would not start with the trim tool flags, but starts without them",
+                        "use --tools full on spawn, and report this, since this Claude Code version may reject --disallowedTools")
             if not started:
                 tail = pane_output(pane).strip()[-200:]
                 return ((False, f"claude did not start in a test pane, in auto or {FALLBACK_MODE} mode: {tail or 'no output'}",
                          "run claude in this folder to see what stops it, and update Claude Code if it is old"),
-                        (None, "no Claude pane to read", None))
+                        (None, "no Claude pane to read", None), (None, "no Claude pane to read", None))
             if not (session_id(started["agent"]) or startup_session(pane)):
                 held = "Claude is held at a startup prompt in this folder, usually folder trust"
                 fix = "run this from a folder you have already trusted"
-                return (None, f"{held}. {fix}", None), (None, f"{held}. {fix}", None)
+                skipped = (None, f"{held}. {fix}", None)
+                return skipped, skipped, skipped
             mode = settled_mode(pane)
             draft = has_draft(pane)
         finally:
@@ -1620,13 +1631,16 @@ def probe():
     else:
         auto = False, "could not find the permission mode in a test pane's footer", \
             "update drover. Until then spawn warns that it cannot confirm auto mode"
+    if trim[0] is True and draft is not False:
+        trim = (False, "a test pane started with the trim tool flags but showed no empty input box",
+                "use --tools full on spawn, and report this")
     if draft is False:
         box = True, "found the empty input box in a test pane", None
     elif draft:
         box = False, "an empty input box reads as holding text, so Claude's colors may have changed", update
     else:
         box = False, "could not find the input box in a test pane, so Claude's screen may have changed", update
-    return auto, box
+    return auto, box, trim
 
 
 def cmd_doctor(a):
@@ -1640,7 +1654,7 @@ def cmd_doctor(a):
         skip = "needs herdr and claude working, see above"
     elif os.environ.get("DROVER_CHILD"):
         skip = "a drover subagent cannot open panes, run this from the primary"
-    results += zip(("auto mode", "input box"), [(None, skip, None)] * 2 if skip else probe())
+    results += zip(("auto mode", "input box", "trim tools"), [(None, skip, None)] * 3 if skip else probe())
     failed = warned = 0
     for label, (ok, detail, fix) in results:
         print(f"{ {True: 'PASS', False: 'FAIL', None: 'SKIP', WARN: 'WARN'}[ok] } {label}: {detail}")
@@ -1658,9 +1672,10 @@ def spawn_options(s):
     s.add_argument("--effort", choices=EFFORTS, help="Claude's effort level for the pane")
     s.add_argument("--preset", choices=sorted(PRESETS),
                    help="scout is haiku with low effort, build is sonnet with medium effort. --model and --effort override it")
-    s.add_argument("--tools", choices=["lean"],
-                   help="lean starts the pane with only Bash, Read, Edit, Write, Glob, Grep, ToolSearch, WebFetch, WebSearch "
-                        "and no MCP servers, which makes it cheaper. Never the default. " + LEAN_LOSES)
+    s.add_argument("--tools", choices=["lean", "trim", "full"],
+                   help="trim (default) drops six tools a pane rarely uses, full keeps every tool, lean starts the pane "
+                        "with only Bash, Read, Edit, Write, Glob, Grep, ToolSearch, WebFetch, WebSearch and no MCP servers. "
+                        + TRIM_LOSES + ". Also, " + LEAN_LOSES)
     s.add_argument("--mode", default="auto", help="auto (default), manual, acceptEdits, plan")
     s.add_argument("--cwd")
     s.add_argument("--tab", metavar="LABEL", help="run in a tab with this label, shared by agents using the same label")

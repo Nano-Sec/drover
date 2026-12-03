@@ -110,7 +110,7 @@ Claude normally runs these for you, so you rarely need to type them. They do all
 | Command | What it does |
 | --- | --- |
 | `drover run <name> "<brief>"` | Spawn, wait, print the result, and close the pane, in one command. Takes every spawn option, plus `--keep` to pin the pane so it stays open, `--timeout`, and `--full` (print the whole final message). Like `wait`, it prints at most the first 1,500 characters of the final message and saves the full text to `results/<name>.md`. A blocked, held, or timed out pane stays open and is reported. |
-| `drover spawn <name> "<brief>"` | Start a subagent. Options: `--model`, `--effort low\|medium\|high\|xhigh\|max`, `--preset scout\|build`, `--tools lean`, `--mode`, `--cwd`, `--tab "<label>"`, `--label "<text>"`, `--worktree [branch]`, `--keep` (pin the pane, see `drover keep`). |
+| `drover spawn <name> "<brief>"` | Start a subagent. Options: `--model`, `--effort low\|medium\|high\|xhigh\|max`, `--preset scout\|build`, `--tools lean|trim|full`, `--mode`, `--cwd`, `--tab "<label>"`, `--label "<text>"`, `--worktree [branch]`, `--keep` (pin the pane, see `drover keep`). |
 | `drover send <name> "<message>"` | Send a message to a subagent, even mid-task. Refused while the pane waits on a prompt, even with `--force`. Also refused if the pane holds unsent text or its input box cannot be found, unless you pass `--force`. |
 | `drover wait <name> [name...]` | Block until the panes settle, then print each final message or the prompt it is stuck on. With several names it returns early if one is blocked, naming the panes still running. `--close` closes the ones that settled normally. A final message is cut to its first 1,500 characters, with a line pointing to the full report saved at `~/.claude/drover/results/<name>.md`. `--full` prints it all. |
 | `drover result <name>` | Print the same output without waiting, always the full final message. After the pane is closed, prints the report saved at close. |
@@ -125,7 +125,17 @@ Claude normally runs these for you, so you rarely need to type them. They do all
 
 Pass `-` as the brief or message to read it from stdin.
 
-`--preset scout` is haiku with low effort and `--preset build` is sonnet with medium effort. An explicit `--model` or `--effort` overrides the preset. `--tools lean` is opt-in and never the default. It starts the pane with only Bash, Read, Edit, Write, Glob, Grep, ToolSearch, WebFetch, and WebSearch, and no MCP servers, which cuts the pane's first prompt to about a quarter. Such a pane cannot use Agent, Skill, AskUserQuestion, Artifact, Monitor, TaskStop, ScheduleWakeup, cron or worktree tools, or any MCP server. It keeps typed slash commands and `CLAUDE.md`. This was only checked on trivial tasks. Dropping only the MCP servers (`--strict-mcp-config`) is not offered: on 2026-11-22 it cut a Haiku pane's first prompt from 39.2k to 36.9k tokens, too little to be worth a flag. Most of the default prompt is built-in tool definitions, see Part 1 of `bench/README.md`.
+`--preset scout` is haiku with low effort and `--preset build` is sonnet with medium effort. An explicit `--model` or `--effort` overrides the preset. `--tools` picks the tool set. With no option a pane is trimmed. `--tools full` passes no tool flags, which is how panes ran before 0.4.0. `--tools lean` is opt-in and starts the pane with only Bash, Read, Edit, Write, Glob, Grep, ToolSearch, WebFetch, and WebSearch, and no MCP servers, which cuts the pane's first prompt to about a quarter in a trivial test. A lean pane cannot use Agent, Skill, AskUserQuestion, Artifact, Monitor, TaskStop, ScheduleWakeup, cron or worktree tools, or any MCP server. It keeps typed slash commands and `CLAUDE.md`.
+
+| Tool set | Keeps | Loses |
+|---|---|---|
+| trim (default) | Bash, Read, Edit, Write, Glob, Grep, Skill, AskUserQuestion, ToolSearch, deferred tools such as WebFetch, WebSearch, Monitor, TaskStop, worktree and cron tools, and MCP servers | Artifact, SendFeedback, ReportFindings, ScheduleWakeup, ListAgents, Agent |
+| full | everything | nothing |
+| lean | see above | see above |
+
+Use `--tools full` when the pane must publish an artifact, run /code-review or another skill that reports through ReportFindings, use /loop or wake itself later, or start its own subagents. A pane cannot gain tools after it starts: if it reports a missing tool, run `drover wrapup` on it, close it, and respawn it with the same name and `--tools full`.
+
+Measured on 2026-12-03 (Claude Code 2.1.335, Haiku, real interactive pane, first prompt tokens): default 38.3k, without Artifact 30.2k, without Artifact, SendFeedback, ReportFindings, ScheduleWakeup, and ListAgents 25.0k, and without Agent as well (trim) 22.1k. The cold cost of a trimmed pane can be higher than a full one (for example $0.0045 against $0.0039), because a different tool list cannot reuse the cache that other sessions built. Warm it is lower ($0.0027 against $0.0033). See Part 5 of `bench/README.md`. Dropping only the MCP servers (`--strict-mcp-config`) is not offered: on 2026-11-22 it cut a Haiku pane's first prompt from 39.2k to 36.9k tokens, too little to be worth a flag.
 
 Every brief ends with a short note asking the pane to keep command output short and to open its final message with a 2 to 3 line summary, since `wait` and `run` print only the first 1,500 characters.
 
