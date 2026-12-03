@@ -12,6 +12,8 @@ Status: Part 1, Part 2, and Part 3 are done. Do not base guidance on the pilot n
 
 Run with `env -u HERD_CHILD python3 bench/...`.
 
+Harness caveat: when a skill named drover is installed at `~/.claude/skills/drover`, the bench primary loads it instead of the copy placed in the run folder's `.claude/skills`. Before rerunning bench, name the helper path in the brief (for example `$PWD/.claude/skills/drover/drover`) or reinstall the skill first.
+
 ## Prices
 
 Sonnet 5.5, dollars per million tokens, from the live pricing page on 2026-11-07: input 2, 5m cache write 2.50, 1h cache write 4, cache read 0.10, output 10. Claude Code's own `cost-state` record for one session matched these rates exactly.
@@ -119,7 +121,9 @@ Findings:
 - Quality was 1.0 in both runs, so it separates nothing.
 - Limits: one run per task, so the differences on t1 (7 against 8 turns, +4 s wall) are within what one run can show. Wall time is not better. This does not show drover matching native subagents.
 
-## Part 4: compact reports and output rules (measured, 2026-11-22)
+## Part 4: compact reports and output rules (INVALID, 2026-11-22)
+
+INVALID: this run used the globally installed skill at `~/.claude/skills/drover`, which was the 0.2.0 helper, not the 0.3.0 changes described below (see the harness caveat under Files). The comparison does not test those changes. Numbers are kept for the record only.
 
 Arm B, task t4 only, 1 run, sonnet primary, helper and SKILL.md from main after the 0.3.0 changes: `wait` and `run` cut reports to 1,500 characters, every brief asks for short command output and a summary first, and SKILL.md has a "Keep the primary small" block. Raw row: `results/part4.jsonl`. The run was started by calling `run_one` directly, because the `run_part2.py` entry point stopped with an unexplained FileNotFoundError before starting Claude.
 
@@ -144,4 +148,31 @@ Claude Code 2.1.335, Haiku, real interactive pane, first prompt tokens, one pane
 
 Caveat: a trimmed pane's cold cost can be higher than the default's (for example $0.0045 against $0.0039), because a different tool list cannot reuse the cache that other sessions built. Warm, it is lower ($0.0027 against $0.0033).
 
-Still to come: a Sonnet live check and a rerun of t4 with trimmed panes (the primary will fill these in).
+### Sonnet live check
+
+First prompt of a real pane, Sonnet. Raw rows: `results/part5_sonnet.jsonl`.
+
+| tool set | first prompt tokens | cold cost | warm cost |
+|---|---|---|---|
+| base (full) | 37,831 (warm 37,829) | $0.0720 | $0.0634 |
+| trim | 21,583 (warm 21,635) | $0.0606 | $0.0523 |
+
+About 16.2k tokens saved (43%). First-turn cost is down 16% cold and 18% warm.
+
+### t4 rerun with trimmed panes
+
+Task t4, one run each, compared with `results/part4.jsonl`. Raw rows: `results/part5_t4.jsonl`. The primary was told to use `$PWD/.claude/skills/drover/drover` to avoid the harness caveat. Part 4 here is the (invalid) 0.2.0 run, so this helper includes both the 0.3.0 and 0.4.0 changes against it.
+
+| measure | Part 4 | Part 5 |
+|---|---|---|
+| score | 1.0 | 1.0 |
+| wall | 38.5 s | 57.0 s |
+| primary turns | 8 | 7 |
+| primary tokens | 347,180 | 305,057 |
+| primary cost | $0.1405 | $0.1356 |
+| total tokens | 733,129 | 504,705 |
+| total cost | $0.3890 | $0.3629 |
+| pane first prompts | 37,752 / 37,751 / 37,756 | 19,257 / 21,541 / 21,496 |
+| pane turns | 3 / 3 / 4 | 3 / 3 / 3 |
+
+One run each, so the cost difference is not reliable. The prompt-size drop is consistent. No trimmed pane tried a removed tool, and there were no tool errors.
