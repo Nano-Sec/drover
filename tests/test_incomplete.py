@@ -94,6 +94,8 @@ class Status(DroverCase):
         self.spawn("b")
         self.say("a", assistant_line(STOPPED))
         self.say("b", assistant_line("All done."))
+        self.set_status("a", "idle")
+        self.set_status("b", "idle")
         rows = {l.split()[0]: l.split()[1] for l in self.ok("status").splitlines()[1:]}
         self.assertEqual(rows, {"a": "incomplete", "b": "idle"})
         self.assertIn("a: incomplete", self.ok("result", "a"))
