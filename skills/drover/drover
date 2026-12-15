@@ -1062,7 +1062,8 @@ def report(name, m, alive, full=False):
 
 def await_pane(name, timeout):
     """Block until one pane settles. Returns (entry, live agents, how it ended): settled, blocked,
-    held (brief not delivered yet), gone, timeout (still working), or paused (background jobs)."""
+    held (brief not delivered yet), gone, timeout (still working), paused (background jobs), or closed
+    (another drover command closed it during the wait)."""
     m = member(synced()[0], name)
     deadline = time.time() + timeout / 1000 if timeout else None
 
@@ -1081,7 +1082,10 @@ def await_pane(name, timeout):
         herdr(*args, check=False)
         time.sleep(1)  # let the transcript flush, and pace this loop when herdr returns at once
         reg, alive = synced()
-        m = reg.get(name, m)
+        if name not in reg:
+            end = "closed"  # another drover command closed it while this wait ran
+            break
+        m = reg[name]
         agent = locate(name, m, alive)
         # Any pane move ends herdr's wait with an error, so only the agent's state says it stopped.
         if agent and agent["agent_status"] == "working" and not (deadline and time.time() >= deadline):
@@ -1114,11 +1118,21 @@ def await_pane(name, timeout):
     return m, alive, end
 
 
+def report_end(name, m, alive, end, full=False):
+    """Print how one wait ended. A pane closed by another drover command has no entry left, so show its saved report."""
+    if end != "closed":
+        report(name, m, alive, full)
+        return
+    print(f"{name}: closed by another drover command while this wait ran")
+    if not saved_result(name):
+        print(f"{name}: no saved report")
+
+
 def cmd_wait(a):
     names = list(dict.fromkeys(a.names))
     if len(names) == 1:
         m, alive, end = await_pane(names[0], a.timeout)
-        report(names[0], m, alive, a.full)
+        report_end(names[0], m, alive, end, a.full)
         ends = {names[0]: end}
     else:
         ends = wait_many(names, a.timeout, a.full)
@@ -1139,6 +1153,9 @@ def wait_many(names, timeout, full=False):
         running = []
         for name in names:
             if name in ends:
+                continue
+            if name not in reg:
+                ends[name] = "closed"  # another drover command closed it while this wait ran
                 continue
             m = reg[name]
             agent = locate(name, m, alive)
@@ -1180,7 +1197,7 @@ def wait_many(names, timeout, full=False):
                   "If it looks finished, Claude may have changed how its transcript records jobs")
         if stuck or not running:
             break
-        busy = [n for n in running if locate(n, reg[n], alive)["agent_status"] == "working"]
+        busy = [n for n in running if n in reg and (locate(n, reg[n], alive) or {}).get("agent_status") == "working"]
         if busy:
             herdr("agent", "wait", reg[busy[0]]["pane"], "--timeout", str(MULTI_SLICE), check=False)
         else:
@@ -1189,7 +1206,7 @@ def wait_many(names, timeout, full=False):
     reg, alive = synced()
     for name in names:
         if name in ends:
-            report(name, reg[name], alive, full)
+            report_end(name, reg.get(name), alive, "closed" if name not in reg else ends[name], full)
             if ends[name] == "held":
                 print(f"{name}: held at a startup prompt, usually Claude's folder trust check. "
                       f"Only the user should answer it, in pane {reg[name]['pane']}")
@@ -1207,6 +1224,7 @@ def close_settled(ends):
     why = {"blocked": "blocked, the user must answer it in its pane", "held": "held at a startup prompt, the user must answer it",
            "timeout": "the wait timed out and it is still working", "paused": "paused with background jobs still running",
            "gone": "gone, nothing to close. Run drover close to clear its entry"}
+    ends = {n: how for n, how in ends.items() if how != "closed"}  # already closed, nothing left to do
     closing = [n for n, how in ends.items() if how == "settled"]
     for name, how in ends.items():
         if how != "settled":
@@ -1233,7 +1251,7 @@ def cmd_run(a):
     with locked(SPAWN_LOCK):
         spawn(a)
     m, alive, end = await_pane(a.name, a.timeout)
-    report(a.name, m, alive, a.full)
+    report_end(a.name, m, alive, end, a.full)
     if a.keep:
         print(f"{a.name}: left open (--keep)")
     else:

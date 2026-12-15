@@ -232,6 +232,10 @@ Use drover if you want to stay in one session and work alongside a few agents, s
 - **Pane labels cannot start with a dash.** herdr would read one as an option.
 - **Pane records are per primary.** State in `~/.claude/drover` is keyed by the primary's pane. After a restart in a different pane, use `drover resume --from <pane-id>`.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are tested, merged and released.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
