@@ -1,5 +1,5 @@
 """wait and result: final messages, blocked prompts, and pauses on background jobs."""
-import json, unittest
+import json, threading, time, unittest
 
 from tests.harness import DroverCase, assistant_line, job_line, notification_line
 
@@ -94,6 +94,55 @@ class Result(DroverCase):
     def test_unknown_name(self):
         self.assertIn("no subagent named nope", self.refused("wait", "nope"))
         self.assertIn("no subagent named nope", self.refused("result", "nope"))
+
+
+class ClosedDuringWait(DroverCase):
+    """Another drover command closes a pane while a wait is watching it. The wait must say so and
+    exit cleanly, not crash on the missing registry entry."""
+
+    def setUp(self):
+        super().setUp()
+        self.spawn("a")
+        self.spawn("b")
+
+    def wait_then_close(self, wait_args, close_names):
+        got = {}
+        waiter = threading.Thread(target=lambda: got.update(r=self.drover("wait", *wait_args)))
+        waiter.start()
+        time.sleep(2)  # let the wait start watching
+        for name in close_names:
+            self.ok("close", name, "--force")
+        waiter.join(60)
+        self.assertFalse(waiter.is_alive(), "wait did not return after its panes were closed")
+        return got["r"]
+
+    def test_wait_on_several_reports_closed_and_exits_zero(self):
+        for name in ("a", "b"):
+            self.say(name, assistant_line(f"{name} said this"))
+            self.change_pane(name, busy=True)
+        r = self.wait_then_close(["a", "b", "--close"], ["a", "b"])
+        self.assertEqual(r.code, 0, r.out)
+        self.assertIn("a: closed by another drover command while this wait ran", r.out)
+        self.assertIn("b: closed by another drover command while this wait ran", r.out)
+        self.assertIn("a said this", r.out)
+
+    def test_one_closed_while_the_other_settles(self):
+        self.say("a", assistant_line("a is done"))
+        self.say("b", assistant_line("b said this"))
+        self.change_pane("b", busy=True)
+        r = self.wait_then_close(["a", "b"], ["b"])
+        self.assertEqual(r.code, 0, r.out)
+        self.assertIn("a is done", r.out)
+        self.assertIn("b: closed by another drover command while this wait ran", r.out)
+
+    def test_single_wait_reports_closed(self):
+        self.say("a", assistant_line("a said this"))
+        self.change_pane("a", busy=True)
+        r = self.wait_then_close(["a", "--close"], ["a"])
+        self.assertEqual(r.code, 0, r.out)
+        self.assertIn("a: closed by another drover command while this wait ran", r.out)
+        self.assertIn("a said this", r.out)
+        self.assertNotIn("Run drover close to clear its entry", r.out)
 
 
 class Moved(DroverCase):
