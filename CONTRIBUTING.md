@@ -1,6 +1,6 @@
 # Changing and releasing drover
 
-Every change follows these steps, whether a person or an agent makes it. Small fixes skip nothing except where a step says it is optional.
+Every change follows these steps, whether a person or an agent makes it. Small fixes skip nothing, with one exception: a change that touches no file under `skills/` or `tests/` (docs only) may skip the test runs.
 
 ## 1. Branch
 
@@ -48,8 +48,8 @@ Every change follows these steps, whether a person or an agent makes it. Small f
   git switch main && git merge --no-ff --no-autostash drover/<topic>
   ```
 
-  (`--no-autostash` because a plain merge here has failed with "stash failed".)
-- Run the fast suite again on `main`, then delete the branch.
+  If git stops with "stash failed", something else was touching the repo during the merge (a test run, another pane). Wait for it to finish and merge again.
+- Run the fast suite again on `main` only after the merge has finished, never alongside it, then delete the branch.
 
 ## 6. Release
 
