@@ -1,8 +1,8 @@
 """A throwaway herdr session in a fake terminal, for the opt-in live tests.
 
 Everything here protects the user's real session: the session has its own name, the
-environment drops every HERDR_, DROVER_ and CLAUDE variable (Claude turns transcripts off
-when it inherits them), sound is off, and the registry goes to a temp folder.
+environment drops every HERDR_, DROVER_ and CLAUDE variable, so no pane inherits the user's
+own Claude or drover session, sound is off, and the registry goes to a temp folder.
 """
 import fcntl, json, os, pty, shutil, signal, struct, subprocess, tempfile, termios, threading, time
 
@@ -13,8 +13,21 @@ def clean_env():
     return {k: v for k, v in os.environ.items() if not k.startswith(DROP)}
 
 
+def until(condition, what, guard=300, every=0.5):
+    """Poll until condition() returns something true, and return it. The guard only stops a run
+    that is truly stuck, never a slow machine."""
+    end = time.monotonic() + guard
+    while True:
+        got = condition()
+        if got:
+            return got
+        if time.monotonic() > end:
+            raise RuntimeError(f"gave up after {guard}s waiting for {what}")
+        time.sleep(every)
+
+
 class Box:
-    def __init__(self, helper, name=None, cols=200, rows=60, cwd=None, extra_env=None):
+    def __init__(self, helper, name=None, cols=200, rows=60, cwd=None, extra_env=None, drover_env=None):
         self.helper = helper
         self.name = name or f"droverlive{os.getpid()}"
         if self.name == "default":
@@ -26,6 +39,7 @@ class Box:
         with open(config, "w") as f:
             f.write("[ui.sound]\nenabled = false\n")
         self.base = {**clean_env(), **(extra_env or {}), "HERDR_CONFIG_PATH": config}
+        self.extra_drover_env = drover_env or {}  # for the helper only, never for the panes
         self.pid = None
         try:
             self._launch(cols, rows)
@@ -50,29 +64,19 @@ class Box:
             except OSError:
                 pass
         threading.Thread(target=drain, daemon=True).start()
-        sock = None
-        for _ in range(40):
-            time.sleep(0.5)
-            for s in self._sessions():
-                if s.get("name") == self.name and s.get("running"):
-                    sock = s.get("socket_path")
-            if sock:
-                break
-        if not sock:
-            raise RuntimeError("herdr session did not start")
+        sock = until(lambda: next((s.get("socket_path") for s in self._sessions()
+                                   if s.get("name") == self.name and s.get("running")), None), "the herdr session to start")
         self.env = {**self.base, "HERDR_SOCKET_PATH": sock}
-        spaces = []
-        for _ in range(20):
+
+        def workspaces():  # None until the server answers, then the list, which may be empty
             r = self.run("workspace", "list")
-            spaces = json.loads(r.stdout)["result"]["workspaces"] if r.returncode == 0 else []
-            if spaces:
-                break
-            time.sleep(0.5)
+            return [json.loads(r.stdout)["result"]["workspaces"]] if r.returncode == 0 else None
+        spaces = until(workspaces, "the herdr server to answer")[0]
         self.workspace = (spaces[0]["workspace_id"] if spaces else
                           self.j("workspace", "create", "--cwd", self.cwd)["workspace"]["workspace_id"])
         root = self.j("pane", "list", "--workspace", self.workspace)["panes"][0]
         self.primary, self.tab = root["pane_id"], root["tab_id"]
-        self.drover_env = {**self.env, "HERDR_ENV": "1", "HERDR_PANE_ID": self.primary, "HERDR_TAB_ID": self.tab,
+        self.drover_env = {**self.env, **self.extra_drover_env, "HERDR_ENV": "1", "HERDR_PANE_ID": self.primary, "HERDR_TAB_ID": self.tab,
                          "HERDR_WORKSPACE_ID": self.workspace, "DROVER_STATE_DIR": self.state}
 
     def _sessions(self):
@@ -105,7 +109,11 @@ class Box:
 
     def stop(self):
         subprocess.run(["herdr", "session", "stop", self.name], env=self.base, capture_output=True, text=True)
-        time.sleep(1)
+        try:
+            until(lambda: not any(s.get("name") == self.name and s.get("running") for s in self._sessions()),
+                  "the herdr session to stop", guard=120)
+        except RuntimeError:
+            pass  # delete it anyway, and the kill below ends the process
         subprocess.run(["herdr", "session", "delete", self.name], env=self.base, capture_output=True, text=True)
         if self.pid:
             try:

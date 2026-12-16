@@ -9,7 +9,7 @@ DROVER_TEST_TRUSTED_REPO if set, and skip if Claude stops at the prompt. The wor
 DROVER_TEST_TRUSTED_REPO, a git repo the user has already trusted, and skip without it. They add
 a branch and a worktree for the length of the test and remove both.
 """
-import glob, json, os, shutil, subprocess, threading, time, unittest
+import glob, json, os, shutil, subprocess, tempfile, threading, unittest
 
 from tests import formats
 from tests.harness import HELPER, OVERRIDES, ROOT
@@ -17,14 +17,21 @@ from tests.harness import HELPER, OVERRIDES, ROOT
 LIVE = os.environ.get("DROVER_LIVE") == "1"
 TRUSTED = os.environ.get("DROVER_TEST_TRUSTED_REPO")
 HELD = "held at a startup prompt"
-# Claude Code refuses a standalone sleep in the foreground, so a busy pane needs something else.
-BUSY = """python3 -c 'import time; time.sleep(25)'"""
+
+
+def block(started, sentinel):
+    """A command that marks it has started, then runs until the test creates the sentinel file, so a
+    pane stays busy for exactly as long as a test needs and no longer. A Python loop, because Claude
+    Code refuses a standalone sleep in the foreground."""
+    return (f"touch {started} && python3 -c \"import os, time; "
+            f"[time.sleep(1) for _ in iter(lambda: os.path.exists('{sentinel}'), True)]\"")
 
 
 @unittest.skipUnless(LIVE, "set DROVER_LIVE=1 to run live tests, which use real Claude tokens")
 class LiveCase(unittest.TestCase):
     cwd = None
     extra_env = None
+    drover_env = None
 
     @classmethod
     def setUpClass(cls):
@@ -37,8 +44,20 @@ class LiveCase(unittest.TestCase):
         if not all(v in source for v in OVERRIDES):
             raise AssertionError(f"{HELPER} does not read {OVERRIDES}, so the registry cannot be redirected")
         cls.cwd = os.path.realpath(TRUSTED or ROOT)
-        cls.box = Box(HELPER, cols=200, rows=60, cwd=cls.cwd, extra_env=cls.extra_env)
+        cls.box = Box(HELPER, cols=200, rows=60, cwd=cls.cwd, extra_env=cls.extra_env, drover_env=cls.drover_env)
         cls.addClassCleanup(cls.box.stop)
+
+    def until(self, condition, what, guard=300):
+        from tests.live_box import until
+        return until(condition, what, guard)
+
+    def files(self, tag):
+        """A started marker and a sentinel for block(), in a fresh folder."""
+        d = tempfile.mkdtemp(prefix=f"{tag}-", dir=self.box.tmp)
+        return os.path.join(d, "started"), os.path.join(d, "go")
+
+    def status(self, pane):
+        return self.box.j("agent", "get", pane)["agent"]["agent_status"]
 
     def spawn(self, name, brief, *args):
         code, out = self.box.h("spawn", name, brief, "--model", "haiku", *args)
@@ -67,22 +86,18 @@ class LiveCase(unittest.TestCase):
         return self.pane(name)
 
     def working(self, pane):
-        for _ in range(60):
-            if self.box.j("agent", "get", pane)["agent"]["agent_status"] == "working":
-                return
-            time.sleep(0.5)
-        self.fail(f"{pane} never started working")
+        self.until(lambda: self.status(pane) == "working", f"{pane} to start working")
 
     def type_draft(self, pane, *lines):
-        """Type lines into the input box without sending them. ctrl+j is Claude's newline."""
+        """Type lines into the input box without sending them, each once the box shows the one
+        before. ctrl+j is Claude's newline."""
         for n, line in enumerate(lines):
             if n:
                 self.box.run("agent", "send-keys", pane, "ctrl+j")
-                time.sleep(0.3)
+                self.until(lambda: len(self.input_box(pane)) == n + 1, f"line {n + 1} of the input box")
             if line:
                 self.box.run("pane", "send-text", pane, line)
-                time.sleep(0.3)
-        time.sleep(0.7)
+                self.until(lambda: self.input_box(pane)[n:] == [line], f"{line} in the input box")
 
     def input_box(self, pane):
         """The text lines of the input box, from the ❯ line down to the rule under it."""
@@ -95,11 +110,26 @@ class LiveCase(unittest.TestCase):
             rows.append(line.replace("\xa0", " ").lstrip("❯ ").rstrip())
         return rows
 
-    def transcript(self, name):
+    def cursor_row(self, pane):
+        """The input box row that holds the cursor, which Claude draws in reverse video, or None."""
+        lines = self.box.run("agent", "read", pane, "--source", "visible", "--format", "ansi").stdout.splitlines()
+        start = max(n for n, line in enumerate(lines) if "❯" in line)
+        for n, line in enumerate(lines[start:]):
+            if "\x1b[7m" in line:
+                return n
+        return None
+
+    def transcript_path(self, name):
         session = self.box.registry()[name]["session"]
         hits = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session}.jsonl"))
-        self.assertTrue(hits, "no transcript. Did a CLAUDE variable reach the pane?")
-        with open(hits[0], encoding="utf-8") as f:
+        return hits[0] if hits else None
+
+    def transcript(self, name, missing_ok=False):
+        path = self.transcript_path(name)
+        if not path and missing_ok:
+            return ""
+        self.assertTrue(path, "no transcript. Did a CLAUDE variable reach the pane?")
+        with open(path, encoding="utf-8") as f:
             return f.read()
 
 
@@ -151,31 +181,49 @@ class Plain(LiveCase):
         self.box.h("close", "live-f", "--force")
 
     def test_send_to_a_busy_pane(self):
-        self.spawn("live-b", f"Use the Bash tool to run: {BUSY} . Then reply with BUSY_DONE.")
-        pane = self.box.registry()["live-b"]["pane"]
-        self.working(pane)
-        time.sleep(5)
-        self.assertEqual(self.box.j("agent", "get", pane)["agent"]["agent_status"], "working")
-        started = time.time()
-        code, out = self.box.h("send", "live-b", "Also finish your reply with the word STEERED.")
-        self.assertEqual(code, 0, out)
-        self.assertLess(time.time() - started, 8, "send must not wait for a busy pane")
+        """The pane runs a command that only ends when the test says so. send must return while it
+        runs, and wait must not return until the pane has answered the message. Claude Code may
+        take the message up mid-turn or as a later turn, and the model may answer it in an earlier
+        reply than the last, so the test checks the transcript, not only the final message."""
+        self.close_later("live-b")
+        started, go = self.files("busy")
+        self.spawn("live-b", f"Use the Bash tool to run this command in the foreground: {block(started, go)} . "
+                             "When it has finished, reply with BUSY_DONE.")
+        self.until(lambda: os.path.exists(started), "the busy command to start")
+        code, out = self.box.h("send", "live-b", "Also end your next reply with the word STEERED.")
+        self.assertEqual(code, 0, out)  # so send returned while the command ran, as only the next line ends it
+        with open(go, "w"):
+            pass
         result = self.wait("live-b")
-        time.sleep(8)  # the queued message starts a second turn once the first one settles
-        result += self.wait("live-b", 60000)
-        self.assertIn("STEERED", result)
-        self.box.h("close", "live-b", "--force")
+        self.assertIn("BUSY_DONE", result)
+        self.assertNotIn("has not answered", result)
+        transcript = self.transcript("live-b")
+        self.assertIn("STEERED", transcript[transcript.index("Also end your next reply"):])
+        self.assertEqual(self.box.registry()["live-b"].get("sent", []), [])
 
     def test_wait_holds_through_a_pause(self):
-        self.spawn("live-p", "Use the Bash tool with run_in_background set to true to run: sleep 20 . End your turn "
-                             "immediately after launching it, saying only LAUNCHED. When you are later notified the "
-                             "job finished, reply with PAUSE_FINAL.")
-        started = time.time()
-        result = self.wait("live-p", 150000)
-        self.assertIn("PAUSE_FINAL", result)
-        self.assertGreater(time.time() - started, 10)
+        """The background job only ends when the test creates its sentinel, so the pane is surely
+        paused, idle with a job running, while the wait is checked to still be holding."""
+        self.close_later("live-p")
+        started, go = self.files("pause")
+        self.spawn("live-p", f"Use the Bash tool with run_in_background set to true to run: {block(started, go)} . "
+                             "End your turn immediately after launching it, saying only LAUNCHED. When you are later "
+                             "notified the job finished, reply with PAUSE_FINAL.")
+        pane = self.pane("live-p")
+        got = []
+        waiter = threading.Thread(target=lambda: got.append(self.box.h("wait", "live-p", "--timeout", "600000")))
+        waiter.start()
+        self.addCleanup(waiter.join)
+        self.addCleanup(lambda: open(go, "w").close())  # never leave the job, or the waiter, running
+        self.until(lambda: os.path.exists(started) and self.status(pane) == "idle" and "LAUNCHED" in self.transcript("live-p", missing_ok=True),
+                   "the pane to pause on its job")
+        self.assertTrue(waiter.is_alive(), f"wait returned during the pause: {got}")
+        with open(go, "w"):
+            pass
+        waiter.join()
+        self.assertEqual(got[0][0], 0, got[0][1])
+        self.assertIn("PAUSE_FINAL", got[0][1])
         self.assertEqual(formats.transcript_problems(self.transcript("live-p")), [])
-        self.box.h("close", "live-p", "--force")
 
 
     def test_labelled_pane(self):
@@ -214,24 +262,35 @@ class Plain(LiveCase):
     def test_force_clears_lines_below_the_cursor(self):
         pane = self.ready("live-c")
         self.type_draft(pane, "DRAFT_TOP", "DRAFT_LOW")
+        low = self.until(lambda: self.cursor_row(pane), "the cursor on the second line")
         self.box.run("agent", "send-keys", pane, "up")
-        time.sleep(0.5)
+        self.until(lambda: self.cursor_row(pane) == low - 1, "the cursor to move up a line")
         code, out = self.box.h("send", "live-c", "Reply with exactly CLEARED_OK. No tools.", "--force")
         self.assertEqual(code, 0, out)
         self.wait("live-c")
         self.assertNotIn("DRAFT_LOW", self.transcript("live-c"))
 
+    def herdr_waits_on(self, pane):
+        r = subprocess.run(["pgrep", "-f", f"herdr agent wait {pane}"], capture_output=True, text=True)
+        return r.stdout.split()
+
     def wait_through_a_move(self, name, *where):
         """Move a working pane while a wait runs on it. Returns (wait output, old id, new id)."""
         self.close_later(name)
-        self.spawn(name, f"Use the Bash tool to run: {BUSY} . Then reply with MOVED_DONE.")
+        started, go = self.files("move")
+        self.spawn(name, f"Use the Bash tool to run this command in the foreground: {block(started, go)} . "
+                         "When it has finished, reply with MOVED_DONE.")
         pane = self.pane(name)
-        self.working(pane)
+        self.until(lambda: os.path.exists(started), "the busy command to start")
         got = []
-        waiter = threading.Thread(target=lambda: got.append(self.box.h("wait", name, "--timeout", "120000")))
+        waiter = threading.Thread(target=lambda: got.append(self.box.h("wait", name, "--timeout", "600000")))
         waiter.start()
-        time.sleep(3)
+        self.addCleanup(waiter.join)
+        self.addCleanup(lambda: open(go, "w").close())
+        self.until(lambda: self.herdr_waits_on(pane), "the wait to start watching the pane")
         moved = self.box.j("pane", "move", pane, *where, "--no-focus")["move_result"]
+        with open(go, "w"):
+            pass
         waiter.join()
         self.assertEqual(moved["pane"]["agent_status"], "working")
         self.assertEqual(got[0][0], 0, got[0][1])
@@ -263,13 +322,9 @@ class Plain(LiveCase):
         old = box.j("pane", "split", "--pane", box.primary, "--direction", "down", "--cwd", self.cwd,
                     "--no-focus")["pane"]["pane_id"]
         self.addCleanup(box.run, "pane", "close", old)
-        for _ in range(10):
-            time.sleep(1)
-            if box.run("agent", "start", "live-old", "--kind", "claude", "--pane", old, "--timeout", "45000",
-                       "--", "--model", "haiku").returncode == 0:
-                break
-        else:
-            self.fail("could not start the old primary")
+        # The pane's shell may not be up yet, so retry the start until it takes.
+        self.until(lambda: box.run("agent", "start", "live-old", "--kind", "claude", "--pane", old, "--timeout", "45000",
+                                   "--", "--model", "haiku").returncode == 0, "the old primary to start")
         self.close_later("live-r")
         code, out = box.h("spawn", "live-r", "Reply with exactly ADOPT_OK. No tools.", "--model", "haiku", primary=old)
         self.assertEqual(code, 0, out)
@@ -292,15 +347,20 @@ class Plain(LiveCase):
 
 
 class NoTranscript(LiveCase):
-    """Claude turns transcripts off when it inherits this variable, so results come off the screen."""
-    extra_env = {"CLAUDE_CODE_CHILD_SESSION": "1"}
+    """drover looks for transcripts in an empty folder, so it finds none, whatever Claude saves, and
+    results come off the screen."""
+    drover_env = {"DROVER_PROJECTS_DIR": tempfile.mkdtemp(prefix="drover-live-no-transcripts-")}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.drover_env["DROVER_PROJECTS_DIR"], ignore_errors=True)
+        super().tearDownClass()
 
     def test_result_falls_back_to_the_screen(self):
         self.close_later("live-n")
         self.spawn("live-n", "Reply with exactly SCREEN_OK. No tools.")
-        session = self.box.registry()["live-n"]["session"]
         result = self.wait("live-n")
-        self.assertEqual(glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session}.jsonl")), [])
+        self.assertEqual(os.listdir(self.drover_env["DROVER_PROJECTS_DIR"]), [])
         self.assertIn("no transcript found", result)
         self.assertIn("this is the pane's screen", result)
         self.assertIn("SCREEN_OK", result)
@@ -350,6 +410,15 @@ class Worktree(LiveCase):
         self.assertFalse(os.path.exists(path))
         self.assertEqual(self.git("branch", "--list", self.branch).stdout.strip(), "")
 
+    def answer(self, name):
+        """Press Enter on a prompt, then wait until the pane has left it, so the next wait does not
+        see the prompt it just answered."""
+        pane, before = self.pane(name), len(self.transcript(name, missing_ok=True))
+        self.box.run("agent", "send-keys", pane, "enter")
+        # The answered tool writes its result to the transcript, even if the next prompt follows at once.
+        self.until(lambda: self.status(pane) != "blocked" or len(self.transcript(name, missing_ok=True)) > before,
+                   f"{name} to leave its prompt")
+
     def settle(self, name):
         """Wait out a manual mode pane, approving its prompts. Only safe in a throwaway worktree."""
         for _ in range(8):
@@ -357,8 +426,7 @@ class Worktree(LiveCase):
             if f"{name}: blocked" not in out:
                 return out
             self.assertNotIn("git push", out)
-            self.box.run("agent", "send-keys", self.pane(name), "enter")
-            time.sleep(2)
+            self.answer(name)
         self.fail(f"{name} kept stopping at prompts:\n{out}")
 
     def test_wrapup_of_a_blocked_pane_once_answered(self):
@@ -373,8 +441,7 @@ class Worktree(LiveCase):
         self.assertIn(f"{self.name}: blocked on a prompt, skipped", out)
         self.assertIn("no panes were asked", out)
 
-        self.box.run("agent", "send-keys", self.pane(self.name), "enter")
-        time.sleep(2)
+        self.answer(self.name)
         self.assertIn("MARKED", self.settle(self.name))
         self.assertTrue(os.path.exists(marker))
 

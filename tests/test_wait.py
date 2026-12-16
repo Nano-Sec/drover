@@ -1,7 +1,7 @@
 """wait and result: final messages, blocked prompts, and pauses on background jobs."""
-import json, threading, time, unittest
+import json, threading, unittest
 
-from tests.harness import DroverCase, assistant_line, job_line, notification_line
+from tests.harness import HANG_GUARD, DroverCase, assistant_line, job_line, notification_line, until
 
 
 def tool_use_line(tool, name="Bash", **inputs):
@@ -106,13 +106,17 @@ class ClosedDuringWait(DroverCase):
         self.spawn("b")
 
     def wait_then_close(self, wait_args, close_names):
+        """Close the panes once the wait is watching them: it has checked the names and made its
+        first herdr wait on a busy pane, which the panes still running in these tests all are."""
         got = {}
+        before = len(self.calls("agent", "wait"))
         waiter = threading.Thread(target=lambda: got.update(r=self.drover("wait", *wait_args)))
         waiter.start()
-        time.sleep(2)  # let the wait start watching
+        until(lambda: len(self.calls("agent", "wait")) > before or not waiter.is_alive(), "the wait to start watching")
+        self.assertTrue(waiter.is_alive(), f"wait returned before the panes were closed: {got.get('r') and got['r'].out}")
         for name in close_names:
             self.ok("close", name, "--force")
-        waiter.join(60)
+        waiter.join(HANG_GUARD)
         self.assertFalse(waiter.is_alive(), "wait did not return after its panes were closed")
         return got["r"]
 
@@ -143,6 +147,41 @@ class ClosedDuringWait(DroverCase):
         self.assertIn("a: closed by another drover command while this wait ran", r.out)
         self.assertIn("a said this", r.out)
         self.assertNotIn("Run drover close to clear its entry", r.out)
+
+
+class CloseOrder(DroverCase):
+    """close closes the pane, then drops the entry. A wait that looks in between must see a pane being
+    closed, not one that died, so close marks the entry before it closes the pane."""
+
+    def setUp(self):
+        super().setUp()
+        self.spawn("a")
+        self.spawn("b")
+
+    def test_close_marks_the_entry_before_closing_the_pane(self):
+        self.change(lambda s: s.update(registry_at_close=[]))
+        self.ok("close", "a", "--force")
+        self.assertTrue(self.fake()["registry_at_close"][0]["a"].get("closing"))
+
+    def closing_outside(self, name):
+        """The state a wait can find between close's two steps."""
+        reg = self.reg()
+        reg[name]["closing"] = True
+        self.save_reg(reg)
+        self.close_pane_outside(name)
+
+    def test_single_wait_in_between_reports_closed(self):
+        self.say("a", assistant_line("a said this"))
+        self.closing_outside("a")
+        out = self.ok("wait", "a")
+        self.assertIn("a: closed by another drover command while this wait ran", out)
+        self.assertNotIn("gone", out)
+
+    def test_wait_on_several_in_between_reports_closed(self):
+        self.closing_outside("a")
+        out = self.ok("wait", "a", "b")
+        self.assertIn("a: closed by another drover command while this wait ran", out)
+        self.assertNotIn("a: gone", out)
 
 
 class Moved(DroverCase):
@@ -202,7 +241,9 @@ class Moved(DroverCase):
         self.change_pane("a", steps=[{}, {}, {}, {}, {"status": "working"}, {"status": "working"}, {"status": "idle"},
                                      {"status": "working", "append": [[path, notification_line("job1")],
                                                                       [path, assistant_line("DONE")]]}])
-        out = self.ok("wait", "a", patience=3)
+        # Each look that sees nothing costs its 30 second slice on the test clock. Without the reset
+        # the pause runs to about 64 seconds before the work ends, with it no stretch passes 31.
+        out = self.ok("wait", "a", patience=45)
         self.assertIn("DONE", out)
         self.assertNotIn("paused", out)
 
@@ -274,7 +315,8 @@ class Pause(DroverCase):
         self.launched("job1")
         self.change_pane("a", steps=[{}, {}, {}, {"status": "working"}, {"status": "idle"}, {}, {},
                                      self.wakes(notification_line("job1"), assistant_line("FINAL"))])
-        self.assertIn("FINAL", self.ok("wait", "a", patience=4))
+        # As above: about 63 seconds without the reset, 31 at most with it.
+        self.assertIn("FINAL", self.ok("wait", "a", patience=45))
 
     def test_deadline_ends_the_pause(self):
         self.launched("job1")
