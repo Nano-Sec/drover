@@ -61,11 +61,26 @@ class LiveCase(unittest.TestCase):
 
     def spawn(self, name, brief, *args):
         code, out = self.box.h("spawn", name, brief, "--model", "haiku", *args)
-        if HELD in out:
+        self.assertEqual(code, 0, out)
+        if HELD in out and self.held(name) == "trust":
             self.box.h("close", name, "--force")
             self.skipTest(f"Claude does not trust {self.cwd} yet, and tests never answer that prompt")
-        self.assertEqual(code, 0, out)
         return out
+
+    def held(self, name):
+        """spawn calls a pane held when Claude reports no session within a few seconds, which on a
+        slow machine can be a slow start, not a prompt. Tell them apart: at a prompt herdr reports
+        the agent blocked, and otherwise a short wait hands the brief over once Claude has a session."""
+        pane = self.pane(name)
+
+        def outcome():
+            if "pending" not in self.box.registry()[name]:
+                return "delivered"
+            if self.status(pane) == "blocked":
+                return "trust"
+            self.box.h("wait", name, "--timeout", "1000")  # delivers the brief if Claude is ready
+            return None
+        return self.until(outcome, f"{name} to take its brief or stop at a prompt")
 
     def wait(self, name, timeout=120000):
         code, out = self.box.h("wait", name, "--timeout", str(timeout))
@@ -109,15 +124,6 @@ class LiveCase(unittest.TestCase):
                 break
             rows.append(line.replace("\xa0", " ").lstrip("❯ ").rstrip())
         return rows
-
-    def cursor_row(self, pane):
-        """The input box row that holds the cursor, which Claude draws in reverse video, or None."""
-        lines = self.box.run("agent", "read", pane, "--source", "visible", "--format", "ansi").stdout.splitlines()
-        start = max(n for n, line in enumerate(lines) if "❯" in line)
-        for n, line in enumerate(lines[start:]):
-            if "\x1b[7m" in line:
-                return n
-        return None
 
     def transcript_path(self, name):
         session = self.box.registry()[name]["session"]
@@ -262,9 +268,9 @@ class Plain(LiveCase):
     def test_force_clears_lines_below_the_cursor(self):
         pane = self.ready("live-c")
         self.type_draft(pane, "DRAFT_TOP", "DRAFT_LOW")
-        low = self.until(lambda: self.cursor_row(pane), "the cursor on the second line")
+        # No wait for the key to land: the screen does not show the cursor, and none is needed, since
+        # Claude reads its terminal input in order, so it moves the cursor before drover's keys arrive.
         self.box.run("agent", "send-keys", pane, "up")
-        self.until(lambda: self.cursor_row(pane) == low - 1, "the cursor to move up a line")
         code, out = self.box.h("send", "live-c", "Reply with exactly CLEARED_OK. No tools.", "--force")
         self.assertEqual(code, 0, out)
         self.wait("live-c")
@@ -349,12 +355,12 @@ class Plain(LiveCase):
 class NoTranscript(LiveCase):
     """drover looks for transcripts in an empty folder, so it finds none, whatever Claude saves, and
     results come off the screen."""
-    drover_env = {"DROVER_PROJECTS_DIR": tempfile.mkdtemp(prefix="drover-live-no-transcripts-")}
 
     @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.drover_env["DROVER_PROJECTS_DIR"], ignore_errors=True)
-        super().tearDownClass()
+    def setUpClass(cls):
+        cls.drover_env = {"DROVER_PROJECTS_DIR": tempfile.mkdtemp(prefix="drover-live-no-transcripts-")}
+        cls.addClassCleanup(shutil.rmtree, cls.drover_env["DROVER_PROJECTS_DIR"], True)
+        super().setUpClass()
 
     def test_result_falls_back_to_the_screen(self):
         self.close_later("live-n")
