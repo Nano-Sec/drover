@@ -39,6 +39,15 @@ class Detection(DroverCase):
             with self.subTest(text=text):
                 self.assertEqual(self.state_after(text), "incomplete")
 
+    def test_claude_code_api_error(self):
+        """Claude Code's own error text, not the agent's report, for example after the machine slept."""
+        text = ("API Error: Your computer went to sleep mid-response. "
+                "The response above may be incomplete.")
+        self.assertEqual(self.state_after(text), "incomplete")
+
+    def test_api_error_later_in_a_report_is_not_incomplete(self):
+        self.assertEqual(self.state_after("All done.\n\nOne call hit API Error: overloaded, retried fine."), "idle")
+
     def test_finished_reports_that_mention_partial_are_not_incomplete(self):
         for text in ("Done: all 38 senders handled.\n\nINCOMPLETE: none.\nThe survey is partial in one bucket.",
                      "All tests pass. Partial matches are now ignored.",
@@ -86,6 +95,13 @@ class Closing(DroverCase):
         self.assertIn("a: left open, it stopped short", out)
         self.assertIn("a", self.reg())
         self.assertIn("w1:p2", self.fake()["panes"])
+
+
+    def test_run_keep_still_gives_the_continue_hint(self):
+        self.write(f"{self.projects}/-sandbox/session-1.jsonl", assistant_line(STOPPED) + "\n")
+        out = self.ok("run", "a", "Do the task.", "--keep")
+        self.assertIn("a: left open (--keep)", out)
+        self.assertIn('drover send a "continue', out)
 
 
 class Status(DroverCase):
