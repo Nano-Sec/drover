@@ -198,6 +198,8 @@ Subagents share a folder unless you say otherwise. If two might edit the same re
 
 `drover wrapup` asks each subagent to commit to its branch and write a handoff to `~/.claude/drover/handoffs/<name>.md`, with its status, decisions, next steps, and open questions. The file sits outside the repo, so it stays out of pull requests and survives worktree removal. If you spawn that name again later, drover pastes the handoff into the new brief, and the work carries on.
 
+A pane can die before wrapup runs, for example when the disk fills or the pane is closed by accident. So each pane in auto mode also keeps a short progress note at `~/.claude/drover/handoffs/<name>.progress.md`, overwritten at each milestone: what is done, files touched, what is next, and decisions made. Spawning the same name pastes the note into the new brief, unless a newer handoff exists. `status`, `result`, and `resume` point it out for gone panes. Wrapup, or closing a pane that finished normally, moves the note to `.progress.md.prev`, so it never reaches an unrelated later pane with that name.
+
 If the primary restarts, its background waits are lost, but the panes keep running. Run `drover resume`, or just tell Claude about it, and it picks them back up.
 
 ## When to use drover, and when to use firstmate
