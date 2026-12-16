@@ -3,7 +3,7 @@
 Each test gets its own HOME, state folder and projects folder, so nothing can reach the real
 ~/.claude. DROVER_BIN points the tests at another copy of the helper.
 """
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import contextlib, fcntl, json, os, shutil, subprocess, sys, tempfile, time, unittest
 
 from tests.fake_herdr import close_pane
 
@@ -14,6 +14,20 @@ FIXTURES = os.path.join(TESTS, "fixtures")
 PRIMARY = "w1:p1"
 HOME_TAB = "w1:t1"
 OVERRIDES = ("DROVER_STATE_DIR", "DROVER_PROJECTS_DIR")
+HANG_GUARD = 300  # seconds. Only a stuck test reaches this, never a slow machine.
+
+
+def until(condition, what, guard=HANG_GUARD, every=0.05):
+    """Poll until condition() returns something true, and return it. The guard only fails a test
+    that is truly stuck, never one on a slow machine."""
+    end = time.monotonic() + guard
+    while True:
+        got = condition()
+        if got:
+            return got
+        if time.monotonic() > end:
+            raise AssertionError(f"gave up after {guard}s waiting for {what}")
+        time.sleep(every)
 
 
 def fixture(*parts):
@@ -93,18 +107,29 @@ class DroverCase(unittest.TestCase):
 
     # The fake's state
 
+    @contextlib.contextmanager
+    def fake_lock(self):
+        """The lock the fake herdr holds for each call, so a test never reads or writes its state
+        while a helper running in another thread is in the middle of a call."""
+        with open(self.state_file + ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
     def fake(self):
-        with open(self.state_file) as f:
+        with self.fake_lock(), open(self.state_file) as f:
             return json.load(f)
 
     def save_fake(self, state):
-        with open(self.state_file, "w") as f:
+        with self.fake_lock(), open(self.state_file, "w") as f:
             json.dump(state, f)
 
     def change(self, fn):
-        state = self.fake()
-        fn(state)
-        self.save_fake(state)
+        with self.fake_lock():
+            with open(self.state_file) as f:
+                state = json.load(f)
+            fn(state)
+            with open(self.state_file, "w") as f:
+                json.dump(state, f)
 
     def pane(self, name):
         return self.fake()["panes"][self.entry(name)["pane"]]
@@ -148,7 +173,7 @@ class DroverCase(unittest.TestCase):
         if patience is not None:
             environ["FAKE_JOB_PATIENCE"] = str(patience)
         p = subprocess.run([sys.executable, os.path.join(TESTS, "run_drover.py"), *args], env=environ, cwd=cwd or self.work,
-                           input=stdin, capture_output=True, text=True, timeout=60)
+                           input=stdin, capture_output=True, text=True, timeout=HANG_GUARD)
         self.assertNotIn("Traceback", p.stderr, p.stderr)
         return Result(p.returncode, p.stdout + p.stderr)
 

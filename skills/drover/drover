@@ -77,6 +77,8 @@ MAX_PASTE = 20000  # characters of any one file pasted into a brief
 JOB_PATIENCE = 1800  # seconds to wait on a paused pane before reporting it anyway
 JOB_SLICE = 30000  # milliseconds between looks at a paused pane
 JOB_MARKS = ("run_in_background", "TaskStop", "tool_result")  # the transcript lines pending_jobs parses
+SEND_PATIENCE = 300  # seconds an idle pane may leave a message sent to it unanswered before wait reports anyway
+SENT_CHARS = 200  # characters of a sent message kept to find it in the transcript
 
 
 def die(msg, code=1):
@@ -192,6 +194,11 @@ def synced():
     with editing() as reg:
         refresh(reg, alive)
     return reg, alive
+
+
+def closed(reg, name):
+    """True when another drover command closed this subagent, or is closing it now."""
+    return name not in reg or bool(reg[name].get("closing"))
 
 
 def member(reg, name):
@@ -613,6 +620,92 @@ def pending_jobs(session):
     return len([use for use, task in jobs.items() if use not in ended and task not in ended])
 
 
+def prompt_text(d):
+    """The text of a prompt the agent received in a transcript entry, or None. A message sent while
+    the agent works is either taken up mid-turn, as a queued_command attachment, or run as a new
+    user turn once the current turn ends."""
+    if d.get("isSidechain"):
+        return None
+    if d["type"] == "attachment":
+        a = d.get("attachment")
+        if isinstance(a, dict) and a.get("type") == "queued_command" and isinstance(a.get("prompt"), str):
+            return a["prompt"]
+        return None
+    msg = d.get("message") if d["type"] == "user" else None
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(c.get("text") or "" for c in content if isinstance(c, dict) and c.get("type") == "text")
+    return None
+
+
+def sent_mark(text):
+    """What a sent message is found by: its start, with all whitespace runs made single spaces,
+    since a long message comes back wrapped in paste markers and may have its spacing changed."""
+    return " ".join(text.split())[:SENT_CHARS]
+
+
+def note_sent(name, session, text):
+    """Record a message about to be sent, with where the transcript ends now, so a wait can tell
+    when the agent has answered it and an earlier copy of the same text does not count."""
+    path = transcript(session)
+    try:
+        after = os.path.getsize(path) if path else 0
+    except OSError:
+        after = 0
+    with editing() as reg:
+        if name in reg:
+            reg[name].setdefault("sent", []).append({"text": sent_mark(text), "after": after})
+
+
+def unanswered(m):
+    """How many messages sent to this pane it has not answered yet: each must appear in the
+    transcript, after the point where it was sent, followed by an assistant text. Returns 0 when
+    there is no transcript to check, as drover then cannot tell, and falls back to the screen."""
+    sent = m.get("sent") or []
+    path = transcript(m.get("session")) if sent else None
+    if not path:
+        return 0
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return 0
+    entries, offset = [], 0
+    for line in raw.splitlines(keepends=True):
+        entries.append((offset, parse_entry(line.decode("utf-8", "replace"))))
+        offset += len(line)
+    i = 0
+    for n, item in enumerate(sent):
+        asked = None
+        while i < len(entries) and asked is None:
+            at, d = entries[i]
+            i += 1
+            text = prompt_text(d) if d and at >= item.get("after", 0) else None
+            if text is not None and item["text"] in " ".join(text.split()):
+                asked = at
+        while i < len(entries) and asked is not None:
+            d = entries[i][1]
+            i += 1
+            if d and d["type"] == "assistant" and not d.get("isSidechain"):
+                try:
+                    if any((c.get("text") or "").strip() for c in blocks(d) if c.get("type") == "text"):
+                        break
+                except TranscriptError:
+                    continue
+        else:
+            return len(sent) - n
+    return 0
+
+
+def forget_answered(name, count):
+    """Drop the first count sent messages, all answered, keeping any sent since the check."""
+    with editing() as reg:
+        if name in reg and reg[name].get("sent"):
+            reg[name]["sent"] = reg[name]["sent"][count:]
+
+
 def git(cwd, *args):
     """Run git in cwd and return (ok, output). Callers treat not ok as a reason to keep work."""
     p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
@@ -945,7 +1038,9 @@ def cmd_send(a):
                 "Check with the user. --force discards it.")
         if not clear_draft(m["pane"]):
             die(f"could not clear the unsent text in {a.name}")
-    submit(m["pane"], text_arg(a.text))
+    text = text_arg(a.text)
+    note_sent(a.name, m.get("session"), text)
+    submit(m["pane"], text)
     print(f"sent to {a.name}")
 
 
@@ -1009,6 +1104,7 @@ def cmd_wrapup(a):
             if old:
                 os.replace(path, path + ".prev")
             try:
+                note_sent(name, reg[name].get("session"), WRAPUP.format(path=path))
                 submit(pane, WRAPUP.format(path=path))
             except SystemExit:
                 if old:
@@ -1082,7 +1178,8 @@ def report(name, m, alive, full=False):
 
 def await_pane(name, timeout):
     """Block until one pane settles. Returns (entry, live agents, how it ended): settled, blocked,
-    held (brief not delivered yet), gone, timeout (still working), paused (background jobs), or closed
+    held (brief not delivered yet), gone, timeout (still working), paused (background jobs), unanswered
+    (idle, but has not answered a message sent to it), or closed
     (another drover command closed it during the wait)."""
     m = member(synced()[0], name)
     deadline = time.time() + timeout / 1000 if timeout else None
@@ -1102,7 +1199,7 @@ def await_pane(name, timeout):
         herdr(*args, check=False)
         time.sleep(1)  # let the transcript flush, and pace this loop when herdr returns at once
         reg, alive = synced()
-        if name not in reg:
+        if closed(reg, name):
             end = "closed"  # another drover command closed it while this wait ran
             break
         m = reg[name]
@@ -1113,13 +1210,14 @@ def await_pane(name, timeout):
             continue
         settled = agent and agent["agent_status"] not in ("working", "blocked")
         jobs = pending_jobs(m.get("session")) if settled else 0
-        if not jobs:
+        unsent = unanswered(m) if settled else 0
+        if not jobs and not unsent:
+            forget_answered(name, len(m.get("sent") or []))
             break
         paused_at = paused_at or time.time()
-        if time.time() - paused_at > JOB_PATIENCE or (deadline and time.time() >= deadline):
-            print(f"{name}: paused with {jobs} background job(s) still running, so this may not be its final message. "
-                  "If it looks finished, Claude may have changed how its transcript records jobs")
-            end = "paused"
+        patience = JOB_PATIENCE if jobs else SEND_PATIENCE
+        if time.time() - paused_at > patience or (deadline and time.time() >= deadline):
+            end = say_paused(name, jobs, unsent)
             break
         # Check back in slices, because a job can finish and wake the agent between looks.
         look = min(JOB_SLICE, left()) if deadline else JOB_SLICE
@@ -1136,6 +1234,17 @@ def await_pane(name, timeout):
     else:
         end = "held" if m.get("pending") else settled_end(m, agent)
     return m, alive, end
+
+
+def say_paused(name, jobs, unsent):
+    """Say why a settled pane may not have given its final message yet. Returns how the wait ended."""
+    if jobs:
+        print(f"{name}: paused with {jobs} background job(s) still running, so this may not be its final message. "
+              "If it looks finished, Claude may have changed how its transcript records jobs")
+        return "paused"
+    print(f"{name}: has not answered {unsent} message(s) sent to it, so this may not be its final message. "
+          "Check its pane: the message may still be queued, or Claude may have changed how its transcript records them")
+    return "unanswered"
 
 
 def settled_end(m, agent):
@@ -1179,7 +1288,7 @@ def wait_many(names, timeout, full=False):
         for name in names:
             if name in ends:
                 continue
-            if name not in reg:
+            if closed(reg, name):
                 ends[name] = "closed"  # another drover command closed it while this wait ran
                 continue
             m = reg[name]
@@ -1203,14 +1312,15 @@ def wait_many(names, timeout, full=False):
                 if name not in flushed:
                     flushed.add(name)
                     time.sleep(1)  # let the transcript flush, as a single wait does
-                jobs = pending_jobs(m.get("session"))
-                if not jobs:
+                jobs, unsent = pending_jobs(m.get("session")), unanswered(m)
+                if not jobs and not unsent:
+                    forget_answered(name, len(m.get("sent") or []))
                     ends[name] = settled_end(m, agent)
-                elif time.time() - paused.setdefault(name, time.time()) > JOB_PATIENCE:
+                elif time.time() - paused.setdefault(name, time.time()) > (JOB_PATIENCE if jobs else SEND_PATIENCE):
                     ends[name] = "paused"
-                    held_jobs[name] = jobs
+                    held_jobs[name] = (jobs, unsent)
                 else:
-                    held_jobs[name] = jobs
+                    held_jobs[name] = (jobs, unsent)
                     running.append(name)
         stuck = [n for n in names if ends.get(n) in ("blocked", "held")]
         if deadline and time.time() >= deadline:
@@ -1218,20 +1328,22 @@ def wait_many(names, timeout, full=False):
                 ends[n] = "paused" if n in held_jobs else "timeout"
             running = []
         for n in [n for n, how in ends.items() if how == "paused" and n in held_jobs]:
-            print(f"{n}: paused with {held_jobs.pop(n)} background job(s) still running, so this may not be its final message. "
-                  "If it looks finished, Claude may have changed how its transcript records jobs")
+            ends[n] = say_paused(n, *held_jobs.pop(n))
         if stuck or not running:
             break
         busy = [n for n in running if n in reg and (locate(n, reg[n], alive) or {}).get("agent_status") == "working"]
+        held = [n for n in running if n in held_jobs and n not in busy and n in reg]
         if busy:
             herdr("agent", "wait", reg[busy[0]]["pane"], "--timeout", str(MULTI_SLICE), check=False)
+        elif held:  # settled but not finished: look for it going back to work
+            herdr("agent", "wait", reg[held[0]]["pane"], "--until", "working", "--timeout", str(MULTI_SLICE), check=False)
         else:
             time.sleep(MULTI_SLICE / 1000)
         time.sleep(0.2)
     reg, alive = synced()
     for name in names:
         if name in ends:
-            report_end(name, reg.get(name), alive, "closed" if name not in reg else ends[name], full)
+            report_end(name, reg.get(name), alive, "closed" if closed(reg, name) else ends[name], full)
             if ends[name] == "held":
                 print(f"{name}: held at a startup prompt, usually Claude's folder trust check. "
                       f"Only the user should answer it, in pane {reg[name]['pane']}")
@@ -1248,6 +1360,7 @@ def close_settled(ends):
     """Close the panes that settled normally, and say why the others stay open."""
     why = {"blocked": "blocked, the user must answer it in its pane", "held": "held at a startup prompt, the user must answer it",
            "timeout": "the wait timed out and it is still working", "paused": "paused with background jobs still running",
+           "unanswered": "it has not answered a message sent to it",
            "gone": "gone, nothing to close. Run drover close to clear its entry"}
     ends = {n: how for n, how in ends.items() if how != "closed"}  # already closed, nothing left to do
     closing = [n for n, how in ends.items() if how == "settled"]
@@ -1426,6 +1539,10 @@ def close_panes(names, force):
         saved = None
         if not m.get("kept"):
             saved = save_result(name, m.get("session"))
+            # Mark the entry first, so a wait that looks before it is dropped sees a close, not a dead pane.
+            with editing() as latest:
+                if name in latest:
+                    latest[name]["closing"] = True
             herdr("pane", "close", m["pane"], check=False)
         note = f", report saved to {saved}" if saved else ""
         w = m.get("worktree")
@@ -1436,6 +1553,9 @@ def close_panes(names, force):
         if agent:
             time.sleep(1)  # let the agent stop writing before judging the worktree
             if locate(name, m, live()):
+                with editing() as latest:
+                    if name in latest:
+                        latest[name].pop("closing", None)
                 print(f"{name}: pane did not close, worktree left alone: {worktree_line(w)}")
                 continue
         why = release(w)  # --force never reaches this decision
@@ -1443,6 +1563,7 @@ def close_panes(names, force):
             with editing() as latest:
                 if name in latest:
                     latest[name]["kept"] = True
+                    latest[name].pop("closing", None)
             print(f"{name}: pane closed, work kept ({', '.join(why)}){note}\n  {worktree_line(w)}\n"
                   f"  Once it is merged or dealt with, run drover close {name} again to clean up.")
         else:

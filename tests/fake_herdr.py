@@ -316,6 +316,10 @@ def pane_cmd(state, verb, args):
         pid = args[0]
         if pid not in state["panes"]:
             fail(command, "pane_not_found", f"pane {pid} not found")
+        if state.get("registry_at_close") is not None:  # a test asks what the registry held as the pane closed
+            reg = os.path.join(os.environ["DROVER_STATE_DIR"], os.environ["HERDR_PANE_ID"].replace(":", "_") + ".json")
+            with open(reg) as f:
+                state["registry_at_close"].append(json.load(f))
         if pid not in state["close_stuck"]:
             close_pane(state, pid)
         return ok("ok", command)

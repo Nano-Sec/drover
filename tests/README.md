@@ -10,6 +10,8 @@ python3 -m unittest
 
 These need Python 3.9 or later and git, and nothing else: no herdr, no Claude, no tokens, no secrets. Each test runs the real helper against `fake_herdr.py` in its own sandbox, with `HOME`, `DROVER_STATE_DIR` and `DROVER_PROJECTS_DIR` all pointing into a temp folder, so nothing touches your `~/.claude`. Set `DROVER_BIN` to test another copy of the helper.
 
+No test may depend on timing: it must pass or fail the same way on a fast machine and on a slow, loaded one. `run_drover.py` gives the helper a clock that moves only when the helper sleeps, or when the fake herdr ends an `agent wait` with a timeout (by that wait's `--timeout`), so deadlines and patience count looks, not seconds. To wait for something, poll a condition with `harness.until`, whose long guard only fails a test that is truly stuck. Never sleep to let something happen. The live tests follow the same rule: a busy or paused pane runs a command that ends only when the test creates a sentinel file (`block()` in `test_live.py`).
+
 A test marked `expectedFailure` records a known helper bug. When the bug is fixed the test reports an unexpected success: remove the marker.
 
 ## Format fixtures
