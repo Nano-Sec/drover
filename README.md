@@ -184,7 +184,7 @@ If auto mode is not available to you, for example because of your plan or a sett
 
 **drover does not approve prompts for you.** If a subagent stops at a permission prompt, it shows as blocked, and the primary tells you what it is asking. You answer in that pane. `drover send` is refused while a pane is blocked, even with `--force`, because its Enter would answer the prompt.
 
-**drover does not close work that stopped short.** Every brief asks a subagent that cannot finish to start its final message with `INCOMPLETE:` and what is left. `wait` and `run` then report it as `incomplete` instead of `idle` or `done`, `status` shows the same, and `--close` leaves the pane open so you can tell it to continue (`drover send <name> "continue ..."`) or close it yourself. A message that opens with `PARTIAL:` or `... IS PARTIAL:`, from older briefs, counts too.
+**drover does not close work that stopped short.** Every brief asks a subagent that cannot finish to start its final message with `INCOMPLETE:` and what is left. `wait` and `run` then report it as `incomplete` instead of `idle` or `done`, `status` shows the same, and `--close` leaves the pane open so you can tell it to continue (`drover send <name> "continue ..."`) or close it yourself. A message that opens with `PARTIAL:` or `... IS PARTIAL:`, from older briefs, counts too, and so does Claude Code's own `API Error:` text, which it shows when a response fails, for example after your computer slept mid-response.
 
 ## Worktrees and handoffs
 

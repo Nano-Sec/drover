@@ -45,10 +45,11 @@ OUTPUT_NOTE = ("\n\nKeep command output short: tail long logs and test runs, and
                "with a 2 to 3 line summary, since the primary sees only its first 1,500 characters. If you stop "
                "before finishing everything asked, start that first line with \"INCOMPLETE:\" and what is left.")
 
-# A final message that says the pane stopped short: the INCOMPLETE: marker the brief asks for, or an
-# opening seen from briefs that predate it. Only the first line counts, so a finished report that
-# mentions the word "partial" further down is not caught.
-INCOMPLETE = re.compile(r"(incomplete|partial)[*_]*\s*:|.{0,60}?\bis partial\b", re.I)
+# A final message that says the pane stopped short: the INCOMPLETE: marker the brief asks for, an
+# opening seen from briefs that predate it, or Claude Code's own "API Error:" text, which replaces the
+# agent's report when a response fails (for example when the machine sleeps). Only the first line
+# counts, so a finished report that mentions these words further down is not caught.
+INCOMPLETE = re.compile(r"(incomplete|partial|api error)[*_]*\s*:|.{0,60}?\bis partial\b", re.I)
 
 REATTACH_NOTE = " This worktree or branch already holds earlier work, so check git status and git log before you start."
 
@@ -1252,13 +1253,16 @@ def close_settled(ends):
     closing = [n for n, how in ends.items() if how == "settled"]
     for name, how in ends.items():
         if how == "incomplete":
-            print(f"{name}: left open, it stopped short. Continue it with "
-                  f"drover send {name} \"continue ...\" and wait again, or close it with drover close {name}")
+            print(f"{name}: left open, {CONTINUE_HINT.format(name=name)}")
         elif how != "settled":
             print(f"{name}: left open, {why[how]}")
     closing = unpinned(closing)
     if closing:
         close_panes(closing, False)
+
+
+CONTINUE_HINT = ("it stopped short. Continue it with drover send {name} \"continue ...\" and wait again, "
+                 "or close it with drover close {name}")
 
 
 def unpinned(names):
@@ -1280,7 +1284,7 @@ def cmd_run(a):
     m, alive, end = await_pane(a.name, a.timeout)
     report_end(a.name, m, alive, end, a.full)
     if a.keep:
-        print(f"{a.name}: left open (--keep)")
+        print(f"{a.name}: left open (--keep)" + (f", {CONTINUE_HINT.format(name=a.name)}" if end == "incomplete" else ""))
     else:
         close_settled({a.name: end})
 
