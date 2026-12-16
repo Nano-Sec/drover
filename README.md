@@ -109,10 +109,10 @@ Claude normally runs these for you, so you rarely need to type them. They do all
 
 | Command | What it does |
 | --- | --- |
-| `drover run <name> "<brief>"` | Spawn, wait, print the result, and close the pane, in one command. Takes every spawn option, plus `--keep` to pin the pane so it stays open, `--timeout`, and `--full` (print the whole final message). Like `wait`, it prints at most the first 1,500 characters of the final message and saves the full text to `results/<name>.md`. A blocked, held, or timed out pane stays open and is reported. |
+| `drover run <name> "<brief>"` | Spawn, wait, print the result, and close the pane, in one command. Takes every spawn option, plus `--keep` to pin the pane so it stays open, `--timeout`, and `--full` (print the whole final message). Like `wait`, it prints at most the first 1,500 characters of the final message and saves the full text to `results/<name>.md`. A blocked, held, incomplete, or timed out pane stays open and is reported. |
 | `drover spawn <name> "<brief>"` | Start a subagent. Options: `--model`, `--effort low\|medium\|high\|xhigh\|max`, `--preset scout\|build`, `--tools lean|trim|full`, `--mode`, `--cwd`, `--tab "<label>"`, `--label "<text>"`, `--worktree [branch]`, `--keep` (pin the pane, see `drover keep`). |
 | `drover send <name> "<message>"` | Send a message to a subagent, even mid-task. Refused while the pane waits on a prompt, even with `--force`. Also refused if the pane holds unsent text or its input box cannot be found, unless you pass `--force`. |
-| `drover wait <name> [name...]` | Block until the panes settle, then print each final message or the prompt it is stuck on. With several names it returns early if one is blocked, naming the panes still running. `--close` closes the ones that settled normally. A final message is cut to its first 1,500 characters, with a line pointing to the full report saved at `~/.claude/drover/results/<name>.md`. `--full` prints it all. |
+| `drover wait <name> [name...]` | Block until the panes settle, then print each final message or the prompt it is stuck on. With several names it returns early if one is blocked, naming the panes still running. `--close` closes the ones that settled normally, and leaves open any pane whose final message starts with `INCOMPLETE:` (reported as `incomplete`). A final message is cut to its first 1,500 characters, with a line pointing to the full report saved at `~/.claude/drover/results/<name>.md`. `--full` prints it all. |
 | `drover result <name>` | Print the same output without waiting, always the full final message. After the pane is closed, prints the report saved at close. |
 | `drover status` | Show the window size, how many subagents fit per tab, and each subagent's state. |
 | `drover rename <name> "<label>"` | Rename the tab holding a subagent. Refused in the primary's tab. |
@@ -183,6 +183,8 @@ If auto mode is not available to you, for example because of your plan or a sett
 **drover never accepts a trust dialog.** Claude asks once for each git root it does not trust yet. When a new pane hits that prompt, drover holds the brief and tells you which pane needs you. Only you can answer it. drover does not send keys to the dialog or edit `~/.claude.json`. Once you accept, drover delivers the brief. If you decline, the subagent is reported as gone.
 
 **drover does not approve prompts for you.** If a subagent stops at a permission prompt, it shows as blocked, and the primary tells you what it is asking. You answer in that pane. `drover send` is refused while a pane is blocked, even with `--force`, because its Enter would answer the prompt.
+
+**drover does not close work that stopped short.** Every brief asks a subagent that cannot finish to start its final message with `INCOMPLETE:` and what is left. `wait` and `run` then report it as `incomplete` instead of `idle` or `done`, `status` shows the same, and `--close` leaves the pane open so you can tell it to continue (`drover send <name> "continue ..."`) or close it yourself. A message that opens with `PARTIAL:` or `... IS PARTIAL:`, from older briefs, counts too, and so does Claude Code's own `API Error:` text, which it shows when a response fails, for example after your computer slept mid-response.
 
 ## Worktrees and handoffs
 

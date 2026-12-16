@@ -42,7 +42,14 @@ WORKTREE_NOTE = """
 You are working in your own git worktree at {path}, on branch {branch}, so parallel subagents cannot collide. Stay in it and commit your work to that branch. Do not merge or push unless told to. Files that git ignores in the main repo, such as .env, are not here."""
 
 OUTPUT_NOTE = ("\n\nKeep command output short: tail long logs and test runs, and read files in parts. Open your final message "
-               "with a 2 to 3 line summary, since the primary sees only its first 1,500 characters.")
+               "with a 2 to 3 line summary, since the primary sees only its first 1,500 characters. If you stop "
+               "before finishing everything asked, start that first line with \"INCOMPLETE:\" and what is left.")
+
+# A final message that says the pane stopped short: the INCOMPLETE: marker the brief asks for, an
+# opening seen from briefs that predate it, or Claude Code's own "API Error:" text, which replaces the
+# agent's report when a response fails (for example when the machine sleeps). Only the first line
+# counts, so a finished report that mentions these words further down is not caught.
+INCOMPLETE = re.compile(r"(incomplete|partial|api error)[*_]*\s*:|.{0,60}?\bis partial\b", re.I)
 
 REATTACH_NOTE = " This worktree or branch already holds earlier work, so check git status and git log before you start."
 
@@ -517,6 +524,19 @@ def message_in(path):
     if bad:
         warn(f"{changed}: skipped {bad} assistant entries, so this may not be the last message")
     return last
+
+
+def stopped_short(msg):
+    """True when a final message opens by saying the work is incomplete, after any leading markdown."""
+    first = next((l for l in (msg or "").splitlines() if l.strip()), "")
+    return bool(INCOMPLETE.match(first.lstrip(" \t#*_>`")))
+
+
+def settled_state(m, status):
+    """The state to show for a pane herdr calls idle or done: incomplete when its final message says so."""
+    if status in ("idle", "done") and stopped_short(last_message(m.get("session"))[0]):
+        return "incomplete"
+    return status
 
 
 def last_message(session):
@@ -1042,13 +1062,13 @@ def report(name, m, alive, full=False):
             print(f"--- no last message: {trouble} ---")
         return
     status = agent["agent_status"]
-    print(f"{name}: {status}")
+    msg, trouble = last_message(m.get("session")) if status not in ("working", "blocked") else (None, None)
+    print(f"{name}: " + ("incomplete" if status in ("idle", "done") and stopped_short(msg) else status))
     if m.get("mode") == "auto" and transcript_mode(m.get("session")) not in (None, "auto"):
         print(f"note: {name} is no longer in auto mode, so it may stop at approval prompts")
     if status == "blocked":
         print("--- waiting on this prompt ---\n" + screen_tail(m["pane"], 16))
     elif status != "working":
-        msg, trouble = last_message(m.get("session"))
         if trouble:
             print(f"--- {trouble}. Background jobs cannot be seen, and this is the pane's screen, "
                   "which may be cut off. Transcript saving may be off, or its location or format "
@@ -1114,8 +1134,13 @@ def await_pane(name, timeout):
     elif agent["agent_status"] == "blocked":
         end = "held" if m.get("pending") else "blocked"
     else:
-        end = "held" if m.get("pending") else "settled"
+        end = "held" if m.get("pending") else settled_end(m, agent)
     return m, alive, end
+
+
+def settled_end(m, agent):
+    """How a wait on a settled pane ended: incomplete when its final message says it stopped short."""
+    return "incomplete" if settled_state(m, agent["agent_status"]) == "incomplete" else "settled"
 
 
 def report_end(name, m, alive, end, full=False):
@@ -1180,7 +1205,7 @@ def wait_many(names, timeout, full=False):
                     time.sleep(1)  # let the transcript flush, as a single wait does
                 jobs = pending_jobs(m.get("session"))
                 if not jobs:
-                    ends[name] = "settled"
+                    ends[name] = settled_end(m, agent)
                 elif time.time() - paused.setdefault(name, time.time()) > JOB_PATIENCE:
                     ends[name] = "paused"
                     held_jobs[name] = jobs
@@ -1227,11 +1252,17 @@ def close_settled(ends):
     ends = {n: how for n, how in ends.items() if how != "closed"}  # already closed, nothing left to do
     closing = [n for n, how in ends.items() if how == "settled"]
     for name, how in ends.items():
-        if how != "settled":
+        if how == "incomplete":
+            print(f"{name}: left open, {CONTINUE_HINT.format(name=name)}")
+        elif how != "settled":
             print(f"{name}: left open, {why[how]}")
     closing = unpinned(closing)
     if closing:
         close_panes(closing, False)
+
+
+CONTINUE_HINT = ("it stopped short. Continue it with drover send {name} \"continue ...\" and wait again, "
+                 "or close it with drover close {name}")
 
 
 def unpinned(names):
@@ -1253,7 +1284,7 @@ def cmd_run(a):
     m, alive, end = await_pane(a.name, a.timeout)
     report_end(a.name, m, alive, end, a.full)
     if a.keep:
-        print(f"{a.name}: left open (--keep)")
+        print(f"{a.name}: left open (--keep)" + (f", {CONTINUE_HINT.format(name=a.name)}" if end == "incomplete" else ""))
     else:
         close_settled({a.name: end})
 
@@ -1315,7 +1346,7 @@ def cmd_status(a):
         return
     for name, m in reg.items():
         agent = locate(name, m, alive)
-        state = agent["agent_status"] if agent else "kept" if m.get("kept") else "gone"
+        state = settled_state(m, agent["agent_status"]) if agent else "kept" if m.get("kept") else "gone"
         w = m.get("worktree")
         print(f"{name:<20} {state:<9} {m['pane']:<10} {m['cwd']}" + (f"  [{w['branch']}]" if w else "")
               + ("  pinned" if m.get("pinned") else ""))
