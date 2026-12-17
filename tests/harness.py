@@ -40,9 +40,12 @@ def assistant_line(text, sidechain=False):
                        "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
 
 
-def job_line(job):
+def job_line(job, command="sleep 9", description=None):
+    given = {"command": command, "run_in_background": True}
+    if description:
+        given["description"] = description
     return json.dumps({"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "content": [
-        {"type": "tool_use", "id": job, "name": "Bash", "input": {"command": "sleep 9", "run_in_background": True}}]}})
+        {"type": "tool_use", "id": job, "name": "Bash", "input": given}]}})
 
 
 def notification_line(job):

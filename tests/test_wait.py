@@ -311,6 +311,26 @@ class Pause(DroverCase):
         self.assertIn("paused with 1 background job(s) still running", out)
         self.assertIn("LAUNCHED", out)
 
+    def test_names_the_running_jobs(self):
+        """A finished pane can leave a watcher running on purpose, so the warning names the jobs
+        and does not call the report probably unfinished."""
+        self.say("a", job_line("job1", "npx -y some-tool watch", "Watch the review session"),
+                 job_line("job2", "sleep 600"), assistant_line("DONE, the watcher keeps running"))
+        self.set_status("a", "idle")
+        out = self.ok("wait", "a", "--timeout", "3000")
+        self.assertIn("a: paused with 2 background job(s) still running: Watch the review session, sleep 600.", out)
+        self.assertIn("may have left these running on purpose, such as a watcher", out)
+        self.assertNotIn("so this may not be its final message", out)
+        self.assertIn("DONE, the watcher keeps running", out)
+
+    def test_long_job_names_are_shortened(self):
+        self.say("a", job_line("job1", "python3 -c 'print(1)' " + "x" * 200), assistant_line("DONE"))
+        self.set_status("a", "idle")
+        out = self.ok("wait", "a", "--timeout", "3000")
+        line = next(l for l in out.splitlines() if "paused with" in l)
+        self.assertIn("python3 -c 'print(1)' xxx", line)
+        self.assertNotIn("x" * 100, line)
+
     def test_activity_resets_the_patience(self):
         self.launched("job1")
         self.change_pane("a", steps=[{}, {}, {}, {"status": "working"}, {"status": "idle"}, {}, {},
