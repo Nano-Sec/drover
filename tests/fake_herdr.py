@@ -192,7 +192,7 @@ def agent_cmd(state, verb, args):
         state["start_argv"][name] = flags["--"]
         if behaviour == "reject_trim" and "--disallowedTools" in flags["--"]:
             behaviour = "fail"
-        if behaviour == "fail":
+        if behaviour == "fail" or (behaviour == "gated" and state.get("start_gate")):
             fail(command, "agent_start_failed", "agent did not become ready")
         pane = state["panes"].get(pid)
         if pane is None:
@@ -279,6 +279,8 @@ def pane_cmd(state, verb, args):
         if pos[0] not in state["panes"]:
             fail(command, "pane_not_found", f"pane {pos[0]} not found")
         raise Stop(0, out=state["panes"][pos[0]].get("output", ""))
+    if verb == "list":
+        return ok("pane_list", command, panes=[pane_info(state, pid) for pid in state["panes"]])
     if verb == "rename":
         pid, label = args
         if pid not in state["panes"]:
