@@ -99,6 +99,8 @@ When the user says they are stopping for now, hand off before closing anything:
 
 If `~/.claude/drover/handoffs/<name>.md` exists, spawn pastes it into the brief, up to 20,000 characters, and prints `handoff:`. Reuse the same name to continue earlier work. If a longer handoff was cut off, the subagent reads the rest from that file, which may show a permission prompt under `blockReadsOutsideWorkingDirectories`. That is an ordinary **blocked** state.
 
+**Progress notes.** Each pane in auto mode is asked to keep a short note at `~/.claude/drover/handoffs/<name>.progress.md`, overwritten at milestones with a shell redirect, so a pane that dies before wrapup still leaves its state. If a note exists and no newer handoff does, spawn pastes it into the brief as the previous pane's progress and prints `progress:`. `status` marks gone panes that left one, and `result` and `resume` print its path. To carry on after a pane died, spawn the same name (with `--worktree` if it had one). Wrapup, and closing a pane that settled normally, move the note to `.progress.md.prev`. Closing a gone, incomplete, or force-closed pane keeps it.
+
 ## After a restart
 
 Background waits die with the primary session. If you restart in a herdr pane, or the user mentions subagents you have no record of, run `$H resume` before anything else.

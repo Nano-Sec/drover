@@ -55,6 +55,19 @@ REATTACH_NOTE = " This worktree or branch already holds earlier work, so check g
 
 HANDOFF_NOTE = "This continues earlier work. Here is the handoff from the last session, also saved at {path}:\n\n{text}\n\n---\n\n"
 
+PROGRESS_FROM = ("This continues earlier work. The last pane with this name stopped before it could hand off. "
+                 "Here is its progress note, also saved at {path}. Check it against git status and the files "
+                 "before relying on it:\n\n{text}\n\n---\n\n")
+
+# Asked of panes in auto mode only: in the other modes each write would stop at an approval prompt, or is
+# not allowed. A shell redirect, not the Write tool, since Write must read a file before overwriting it, and
+# reads outside the working folders can be blocked.
+PROGRESS_ASK = ("\n\nKeep a short progress note at {path}, so a new pane can pick up if this one dies. Overwrite it, "
+                "do not append, at each milestone (a commit, a finished step, a key decision), in a few lines: what "
+                "is done, files touched and their state, what is next, decisions made. Write it with a shell "
+                "redirect, such as cat > {path} <<'EOF', not the Write tool. It is outside the repo, so never "
+                "commit it. Skip it for a task of only a few steps.")
+
 CONTEXT_NOTE = "Project context from {path}, which your folder does not load automatically:\n\n{text}\n\n---\n\n"
 
 NO_BOX = "It may be showing a dialog, or Claude may have changed its screen."
@@ -952,6 +965,9 @@ def spawn(a):
     scout_model, scout_effort = PRESETS.get(a.preset, (None, None))
     model, effort = a.model or scout_model, a.effort or scout_effort  # explicit flags beat the preset
     handoff = os.path.join(HANDOFFS, a.name + ".md")
+    progress = fresh_progress(a.name)
+    if progress:
+        brief = PROGRESS_FROM.format(path=progress, text=paste(progress)) + brief
     if os.path.isfile(handoff):
         brief = HANDOFF_NOTE.format(path=handoff, text=paste(handoff)) + brief
     cwd = os.path.abspath(a.cwd or os.getcwd())
@@ -993,6 +1009,10 @@ def spawn(a):
     if wt:
         entry["worktree"] = wt
         brief += WORKTREE_NOTE.format(**wt) + (REATTACH_NOTE if reattached else "")
+    if mode == "auto":
+        with contextlib.suppress(OSError):
+            os.makedirs(HANDOFFS, exist_ok=True)  # so the pane's first redirect does not fail
+        brief += PROGRESS_ASK.format(path=progress_path(a.name))
     text = BRIEF.format(name=a.name, brief=brief + OUTPUT_NOTE)
     if not session:
         entry["pending"] = text  # drover wait delivers it once the prompt is answered
@@ -1011,10 +1031,42 @@ def spawn(a):
             print(f"  it holds: {', '.join(unsaved(wt)) or 'nothing new'}")
     if os.path.isfile(handoff):
         print(f"handoff: brief points to {handoff}")
+    if progress:
+        print(f"progress: brief includes the previous pane's progress note from {progress}")
     if not session:
         print(f"{a.name} is held at a startup prompt, usually Claude's folder trust check for {cwd}. "
               f"Only the user should answer it, in pane {pane}. The brief is not delivered yet: "
               "start the usual background wait now, and it hands the brief over once they accept.")
+
+
+def progress_path(name):
+    return os.path.join(HANDOFFS, name + ".progress.md")
+
+
+def fresh_progress(name):
+    """The progress note a new pane should get: it exists, and no handoff was written after it."""
+    path, handoff = progress_path(name), os.path.join(HANDOFFS, name + ".md")
+    try:
+        when = os.path.getmtime(path)
+    except OSError:
+        return None
+    try:
+        return path if when > os.path.getmtime(handoff) else None
+    except OSError:
+        return path
+
+
+def retire_progress(name):
+    """Move a progress note to .prev, so the next pane with this name does not take it as its own."""
+    path = progress_path(name)
+    with contextlib.suppress(OSError):
+        os.replace(path, path + ".prev")
+
+
+def progress_line(name):
+    """A line for a gone pane that left a progress note, or an empty string."""
+    path = fresh_progress(name)
+    return f"progress note: {path}, which a new spawn of {name} pastes into its brief" if path else ""
 
 
 def cmd_send(a):
@@ -1050,7 +1102,7 @@ WRAPUP = """The session is ending for now, so wrap up and hand off. If you are m
 
 1. Commit your work if it is in a git worktree or on a task branch. Stage only the files you changed for this task, and commit to the current branch of that checkout. Never push. Never commit on the repo's main branch (main, master, or whatever origin/HEAD points to). If your work is on it, or is not in a git repo, leave the changes as they are and say so in the handoff.
 
-2. Write a handoff to {path} with these sections: Status, Decisions and why, Next steps, Open questions. Write for a new session with no memory of this one. Put it at exactly that path, not in the repo, and do not commit it.
+2. Write a handoff to {path} with these sections: Status, Decisions and why, Next steps, Open questions. Write for a new session with no memory of this one. Put it at exactly that path, not in the repo, and do not commit it. It replaces your progress note, so stop updating that.
 
 3. End with a final message giving your branch, your worktree path, and the handoff path. Use "none" for anything that does not apply."""
 
@@ -1112,6 +1164,7 @@ def cmd_wrapup(a):
                 print(f"{name}: send failed, skipped")
                 continue
             asked.append(name)
+            retire_progress(name)  # the handoff supersedes it
             print(f"{name}: asked, handoff due at {path}")
     if asked:
         print(f"Run a background `drover wait <name>` for each of: {', '.join(asked)}")
@@ -1152,6 +1205,8 @@ def report(name, m, alive, full=False):
     if not agent:
         print(f"{name}: " + ("closed, worktree kept" if m.get("kept") else "gone (pane or agent exited)"))
         msg, trouble = last_message(m.get("session"))
+        if progress_line(name):
+            print(progress_line(name))
         if msg:
             print(f"--- last message ---\n{msg}")
         elif trouble:
@@ -1410,7 +1465,10 @@ def saved_result(name):
             text = f.read()
     except OSError:
         return False
-    print(f"{name}: closed, showing the report saved at {path}\n--- last message ---\n{text}")
+    print(f"{name}: closed, showing the report saved at {path}")
+    if progress_line(name):
+        print(progress_line(name))
+    print(f"--- last message ---\n{text}")
     return True
 
 
@@ -1462,7 +1520,8 @@ def cmd_status(a):
         state = settled_state(m, agent["agent_status"]) if agent else "kept" if m.get("kept") else "gone"
         w = m.get("worktree")
         print(f"{name:<20} {state:<9} {m['pane']:<10} {m['cwd']}" + (f"  [{w['branch']}]" if w else "")
-              + ("  pinned" if m.get("pinned") else ""))
+              + ("  pinned" if m.get("pinned") else "")
+              + ("  progress note" if not agent and fresh_progress(name) else ""))
 
 
 def cmd_rename(a):
@@ -1537,6 +1596,8 @@ def close_panes(names, force):
             print(f"{name}: still {agent['agent_status']}, skipped (use --force)")
             continue
         saved = None
+        if agent and settled_state(m, agent["agent_status"]) in ("idle", "done"):
+            retire_progress(name)  # finished normally, so the note must not reach a later pane with this name
         if not m.get("kept"):
             saved = save_result(name, m.get("session"))
             # Mark the entry first, so a wait that looks before it is dropped sees a close, not a dead pane.
@@ -1657,6 +1718,8 @@ def cmd_resume(a):
                 print(f"  holds: {', '.join(unsaved(w)) or 'nothing new, safe to close'}")
         if not agent and transcript(m["session"]):
             print(f"  transcript: {transcript(m['session'])}")
+        if not agent and progress_line(name):
+            print(f"  {progress_line(name)}")
     h = os.path.abspath(sys.argv[0])
     if groups.get("running"):
         print("\nStart each of these with Bash run_in_background: true:")
