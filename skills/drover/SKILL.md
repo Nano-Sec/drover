@@ -70,6 +70,7 @@ When the user says they are stopping for now, hand off before closing anything:
 - **blocked:** the `run` or `wait` output shows the prompt, and the pane stays open. Tell the user which pane needs them and what it is asking. Do not approve on their behalf. `send` is refused while a pane is blocked, even with `--force`, because its Enter would answer the prompt, so the user responds in that pane. Once they have, start a new background `wait`.
 - **held at the trust prompt:** spawn says so and shows `session pending`. Claude asks once per git root it does not trust yet. Tell the user which pane needs them. Never answer it, send keys to it, or edit `~/.claude.json`. Start the usual background `wait` anyway: drover stored the brief, and `wait` delivers it once the user accepts, then waits for the result. `send` is refused until then. If the user declines, the wait reports gone.
 - **incomplete:** the pane settled but its final message says it stopped short. Each brief asks a subagent that does not finish to open its final message with `INCOMPLETE:` and what is left, and older `PARTIAL:` or `... IS PARTIAL:` openings count too, as does Claude Code's own `API Error:` text (for example after the machine slept mid-response). `run` and `wait --close` leave it open, and `status` shows `incomplete`. Tell the user what is left, then continue it with `$H send <name> "continue ..."` and a new background `wait`, or close it with `$H close <name>` if the user says to stop.
+- **starting:** `status` lists a pane as soon as spawn opens it, as `starting` while Claude comes up in it, which takes a few seconds. It is not a failure. `send`, `wait`, `close`, `result` and a second `spawn` of the name wait for the start to finish first.
 - **gone:** the pane or agent exited. Report it, with the last message if there is one.
 - **closed by another drover command:** you ran `close` on a pane while a background `wait` was watching it. The wait prints the saved report and exits normally. This is expected, not a failure.
 - **send refused for unsent text:** the user is probably typing in that pane. Tell them, and only use `--force` if they say so. It discards their text.
@@ -80,7 +81,7 @@ When the user says they are stopping for now, hand off before closing anything:
 
 - **Permissions:** auto mode. Use `--mode manual` only if the user asks for approval prompts or the task is risky. If auto mode is unavailable, spawn warns and the pane runs in manual mode. Tell the user, and expect blocked states at approval prompts.
 - **Model:** the user's default. For simple work use `--preset scout` or `--preset build`.
-- **Project context:** a pane loads `CLAUDE.md` from its own folder and parents. If it starts outside the primary's folder, as every worktree does, spawn pastes the primary's project `CLAUDE.md` files into the brief (20,000 characters each). Memory is not passed on, so put anything needed from it in the brief.
+- **Project context:** a pane loads `CLAUDE.md` from its own folder and parents. If it starts outside the primary's folder, as every worktree does, spawn pastes the primary's project `CLAUDE.md` files into the brief (20,000 characters each). The primary's folder is the one its session started in, as herdr reports it, not wherever its shell has since changed to. Memory is not passed on, so put anything needed from it in the brief.
 - **Parallel edits:** subagents share a directory unless told otherwise. If two may edit the same repo, pass `--worktree` to each.
 - **Panes or tabs:** if the user asks for panes, use the primary's tab, which is what you get without `--tab`. If they ask for tabs, pass `--tab "<label>"`. Otherwise panes suit work the user will watch or steer, and tabs suit long or unattended work. Tab labels name the work (`Auth audit`, never `drover`), and agents sharing a label share a tab. Anything over a tab's capacity overflows to a new tab.
 - **Pane labels:** pass `--label "<text>"` with a short label naming the work, as for tabs, such as `Login flake`. The default is the agent's name. Change it with `$H rename <name> --pane`. It cannot start with a dash.
@@ -105,7 +106,7 @@ If `~/.claude/drover/handoffs/<name>.md` exists, spawn pastes it into the brief,
 
 Background waits die with the primary session. If you restart in a herdr pane, or the user mentions subagents you have no record of, run `$H resume` before anything else.
 
-- It reports each subagent as running, settled, blocked, gone, or kept, and follows panes that moved to another workspace.
+- It reports each subagent as running, settled, blocked, starting, gone, or kept, and follows panes that moved to another workspace.
 - It prints the `wait` commands to start with Bash `run_in_background: true`, and the `result` commands to read now.
 - Gone and kept entries stay listed until you `close` them, and `result` still gives a gone subagent's last message.
 - Registries are per primary pane. If this pane has none, `resume` lists the others. Confirm with the user which is yours, then run `$H resume --from <pane-id>`. It refuses a pane with a live agent unless `--force`, which is right only if that agent is not their primary.

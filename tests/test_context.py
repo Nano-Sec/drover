@@ -1,7 +1,7 @@
 """What spawn pastes into a brief: handoffs and CLAUDE.md files from outside the pane's folder."""
 import os, unittest
 
-from tests.harness import DroverCase
+from tests.harness import PRIMARY, DroverCase
 
 
 class Handoff(DroverCase):
@@ -55,8 +55,30 @@ class ProjectContext(DroverCase):
         self.top = self.write(os.path.join(self.project, "CLAUDE.md"), "TOP RULES\n")
         self.low = self.write(os.path.join(self.inner, "CLAUDE.md"), "APP RULES\n")
 
+    def drover(self, *args, cwd=None, started=None, **kw):
+        """Run the helper as the primary's shell would. The primary session started in started,
+        which herdr reports as its pane's cwd, and defaults to the folder the helper runs in."""
+        folder = started or cwd or self.work
+        self.change(lambda s: s["panes"][PRIMARY].update(cwd=folder))
+        return super().drover(*args, cwd=cwd, **kw)
+
     def from_inner(self, name, *args):
         return self.ok("spawn", name, "Do the task.", *args, cwd=self.inner)
+
+    def test_files_come_from_where_the_primary_started_not_where_its_shell_is(self):
+        repo = self.mkdir("home", "outside", "repo")
+        self.write(os.path.join(repo, "CLAUDE.md"), "REPO RULES\n")
+        target = self.mkdir("home", "elsewhere")
+        self.ok("spawn", "a", "Do the task.", "--cwd", target, cwd=repo, started=self.inner)
+        brief = self.brief("a")
+        self.assertIn("APP RULES", brief)
+        self.assertIn("TOP RULES", brief)
+        self.assertNotIn("REPO RULES", brief)
+
+    def test_falls_back_to_the_shell_folder_when_herdr_has_no_folder(self):
+        self.ok("spawn", "a", "Do the task.", "--cwd", self.outside, cwd=self.inner,
+                started=os.path.join(self.root, "missing"))
+        self.assertIn("APP RULES", self.brief("a"))
 
     def test_pane_outside_gets_every_file_around_the_primary(self):
         self.from_inner("a", "--cwd", self.outside)

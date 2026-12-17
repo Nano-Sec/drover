@@ -1,7 +1,7 @@
 """Spawn, send, close, rename and status, and how the registry tracks them."""
-import json, os, subprocess, unittest
+import json, os, subprocess, threading, unittest
 
-from tests.harness import HELPER, DroverCase, PRIMARY, assistant_line
+from tests.harness import HANG_GUARD, HELPER, DroverCase, PRIMARY, assistant_line, until
 
 
 TRIM = ["--disallowedTools", "Artifact,SendFeedback,ReportFindings,ScheduleWakeup,ListAgents,Agent"]
@@ -113,6 +113,106 @@ class Spawn(DroverCase):
         self.assertIn("session session-1", out)
         self.assertNotIn("pending", self.entry("alpha"))
         self.assertEqual(len(self.pane("alpha")["prompts"]), 1)
+
+
+class Starting(DroverCase):
+    """The seconds between a spawn opening its pane and Claude starting in it."""
+
+    def start_held(self, name="alpha"):
+        """Spawn in the background with Claude's start held back, and return once the pane is open."""
+        self.change(lambda s: (s["start"].update({name: "gated"}), s.update(start_gate=True)))
+        got = {}
+        spawner = threading.Thread(target=lambda: got.update(r=self.drover("spawn", name, "Do the task.")))
+        spawner.start()
+        until(lambda: self.calls("agent", "start") or not spawner.is_alive(), "the spawn to try starting Claude")
+        self.assertTrue(spawner.is_alive(), got.get("r") and got["r"].out)
+        return spawner, got
+
+    def let_start(self, spawner, got):
+        self.change(lambda s: s.update(start_gate=False))
+        spawner.join(HANG_GUARD)
+        self.assertEqual(got["r"].code, 0, got["r"].out)
+
+    def beside(self, *args):
+        """Run a command while the spawn is held, and return it once it has asked herdr for the agents."""
+        got = {}
+        before = len(self.calls("agent", "list"))
+        t = threading.Thread(target=lambda: got.update(r=self.drover(*args)))
+        t.start()
+        until(lambda: len(self.calls("agent", "list")) > before or not t.is_alive(), f"{args[0]} to look")
+        return t, got
+
+    def test_status_lists_the_pane_while_it_starts(self):
+        spawner, got = self.start_held()
+        out = self.ok("status")
+        self.assertRegex(out, r"alpha\s+starting\s+w1:p2")
+        self.let_start(spawner, got)
+        self.assertNotIn("starting", self.entry("alpha"))
+        self.assertRegex(self.ok("status"), r"alpha\s+working\s+w1:p2")
+
+    def test_resume_says_it_is_starting_and_to_wait(self):
+        spawner, got = self.start_held()
+        out = self.ok("resume")
+        self.assertRegex(out, r"alpha\s+starting\s+w1:p2")
+        self.assertIn("wait alpha", out)
+        self.let_start(spawner, got)
+
+    def test_send_waits_for_the_start_and_lands_after_the_brief(self):
+        spawner, got = self.start_held()
+        sender, sent = self.beside("send", "alpha", "Also this.")
+        self.assertTrue(sender.is_alive(), sent.get("r") and sent["r"].out)
+        self.let_start(spawner, got)
+        sender.join(HANG_GUARD)
+        self.assertIn("sent to alpha", sent["r"].out)
+        prompts = self.pane("alpha")["prompts"]
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("Do the task.", prompts[0])
+        self.assertEqual(prompts[1], "Also this.")
+
+    def test_close_waits_for_the_start(self):
+        spawner, got = self.start_held()
+        closer, closed = self.beside("close", "alpha", "--force")
+        self.let_start(spawner, got)
+        closer.join(HANG_GUARD)
+        self.assertIn("alpha: closed", closed["r"].out)
+        self.assertEqual(self.reg(), {})
+        self.assertEqual(len(self.calls("pane", "close")), 1)
+
+    def test_second_spawn_of_the_same_name_is_refused(self):
+        spawner, got = self.start_held()
+        again = {}
+        second = threading.Thread(target=lambda: again.update(r=self.drover("spawn", "alpha", "Again.")))
+        second.start()
+        self.let_start(spawner, got)
+        second.join(HANG_GUARD)
+        self.assertNotEqual(again["r"].code, 0)
+        self.assertIn("alpha is already running", again["r"].out)
+        self.assertEqual(len(self.pane("alpha")["prompts"]), 1)
+
+    def test_failed_start_removes_the_entry(self):
+        spawner, got = self.start_held()
+        self.assertEqual(self.entry("alpha")["pane"], "w1:p2")
+        self.change(lambda s: s["start"].update(alpha="fail"))
+        self.change(lambda s: s.update(start_gate=False))
+        spawner.join(HANG_GUARD)
+        self.assertIn("could not start claude", got["r"].out)
+        self.assertEqual(self.reg(), {})
+
+    def test_failed_start_puts_back_the_old_entry(self):
+        repo = self.repo()
+        self.spawn("alpha", "--cwd", repo, "--worktree")
+        before = self.entry("alpha")
+        self.close_pane_outside("alpha")
+        self.change(lambda s: s["start"].update(alpha="fail"))
+        self.refused("spawn", "alpha", "x", "--mode", "plan", "--worktree")
+        self.assertEqual(self.entry("alpha"), before)
+
+    def test_mark_left_by_a_dead_spawn_does_not_hold_anything_up(self):
+        self.save_reg({"alpha": {"pane": "w1:p9", "session": None, "cwd": self.work, "mode": "auto",
+                                 "model": None, "group": None, "label": None, "starting": 999999}})
+        self.assertRegex(self.ok("status"), r"alpha\s+gone")
+        self.spawn("alpha")
+        self.assertNotIn("starting", self.entry("alpha"))
 
 
 class AutoMode(DroverCase):
