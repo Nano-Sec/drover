@@ -55,7 +55,7 @@ class Transcripts(DroverCase):
     def test_running_job_is_a_pause(self):
         self.use_transcript("a", "background_running.jsonl")
         out = self.ok("wait", "a", "--timeout", "3000")
-        self.assertIn("paused with 1 background job(s)", out)
+        self.assertIn("paused with 1 background job(s) still running: ", out)
         self.assertIn("--- final message ---\nLAUNCHED", out)
 
     def test_finished_job_is_not_a_pause(self):
@@ -79,7 +79,7 @@ class Transcripts(DroverCase):
     def test_moved_job_is_a_pause(self):
         self.use_transcript("a", "background_moved.jsonl")
         out = self.ok("wait", "a", "--timeout", "3000")
-        self.assertIn("paused with 1 background job(s)", out)
+        self.assertIn("paused with 1 background job(s) still running: Run wait and formats unit tests.", out)
         self.assertIn("--- final message ---\nLAUNCHED", out)
 
     def test_finished_moved_job_is_not_a_pause(self):

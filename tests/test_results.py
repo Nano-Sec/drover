@@ -99,6 +99,9 @@ class SavedResults(DroverCase):
         self.assertNotIn("line 099", out)
         self.assertIn("--- cut: showing", out)
         self.assertIn(self.path(), out)
+        # The hint names a command that works: result takes no --full and already prints it all.
+        self.assertIn("(drover result a prints it in full) ---", out)
+        self.assertNotIn("or --full", out)
         self.assertEqual(self.read(self.path()), text + "\n")
 
     def test_full_prints_everything_and_so_does_result(self):

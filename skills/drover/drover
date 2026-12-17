@@ -90,6 +90,7 @@ MAX_PASTE = 20000  # characters of any one file pasted into a brief
 JOB_PATIENCE = 1800  # seconds to wait on a paused pane before reporting it anyway
 JOB_SLICE = 30000  # milliseconds between looks at a paused pane
 JOB_MARKS = ("run_in_background", "TaskStop", "tool_result")  # the transcript lines pending_jobs parses
+JOB_NAME_CHARS = 60  # how much of a background job's description or command the paused warning shows
 SEND_PATIENCE = 300  # seconds an idle pane may leave a message sent to it unanswered before wait reports anyway
 SENT_CHARS = 200  # characters of a sent message kept to find it in the transcript
 
@@ -592,15 +593,18 @@ def pending_jobs(session):
     which is all a foreground command moved to the background leaves. It ends with a task
     notification naming either id, with a TaskStop result naming its task id, because a stopped
     job writes no notification, or with is_error on its result, because then it never ran.
-    Anything else ends nothing, so a shape drover does not know keeps the job counted as running."""
+    Anything else ends nothing, so a shape drover does not know keeps the job counted as running.
+
+    Returns a short name for each running job: its tool use's description, else its command."""
     path = transcript(session)
     if not path:
-        return 0
+        return []
     try:
         lines = transcript_lines(path)
     except TranscriptError:
-        return 0
+        return []
     jobs, stops, ended = {}, set(), set()  # jobs maps each tool use id to its task id, if known
+    names = {}  # tool use id to the input of its tool_use block
     for line in lines:
         if "<task-notification>" in line:
             ended.update(re.findall(r"(?:tool-use|task)-id>([^<\\]+)", line))
@@ -622,6 +626,7 @@ def pending_jobs(session):
                     stops.add(c.get("id"))
                 elif isinstance(c.get("input"), dict) and c["input"].get("run_in_background"):
                     jobs[c.get("id")] = None
+                    names[c.get("id")] = c["input"]
             elif c.get("type") == "tool_result" and isinstance(c.get("tool_use_id"), str):
                 use = c["tool_use_id"]
                 if isinstance(task, str):
@@ -630,7 +635,30 @@ def pending_jobs(session):
                     jobs.pop(use, None)
                 elif use in stops and isinstance(stopped, str):
                     ended.add(stopped)
-    return len([use for use, task in jobs.items() if use not in ended and task not in ended])
+    running = [use for use, task in jobs.items() if use not in ended and task not in ended]
+    # A command moved to the background has a tool_use line without any JOB_MARKS, so find its name now.
+    unnamed = [use for use in running if use not in names and isinstance(use, str)]
+    for line in lines if unnamed else []:
+        if '"tool_use"' not in line or not any(use in line for use in unnamed):
+            continue
+        try:
+            content = blocks(parse_entry(line) or {"type": "other"})
+        except TranscriptError:
+            continue
+        for c in content:
+            if c.get("type") == "tool_use" and c.get("id") in unnamed and isinstance(c.get("input"), dict):
+                names[c["id"]] = c["input"]
+    return [job_name(names.get(use) or {}, task) for use in running for task in [jobs[use]]]
+
+
+def job_name(given, task):
+    """A short name for a background job, from its tool input: the description, else the command."""
+    for key in ("description", "command"):
+        text = given.get(key)
+        if isinstance(text, str) and text.strip():
+            text = " ".join(text.split())
+            return text if len(text) <= JOB_NAME_CHARS else text[:JOB_NAME_CHARS - 3].rstrip() + "..."
+    return f"task {task}" if task else "a job drover cannot name"
 
 
 def prompt_text(d):
@@ -1195,7 +1223,7 @@ def print_final(name, msg, full):
     print(f"--- final message ---\n{shown}")
     if len(shown) < len(msg):
         print(f"--- cut: showing {len(shown):,} of {len(msg):,} chars, full report: "
-              f"{path or 'not saved'} (drover result {name}, or --full) ---")
+              f"{path or 'not saved'} (drover result {name} prints it in full) ---")
 
 
 def report(name, m, alive, full=False):
@@ -1264,7 +1292,7 @@ def await_pane(name, timeout):
             paused_at = None
             continue
         settled = agent and agent["agent_status"] not in ("working", "blocked")
-        jobs = pending_jobs(m.get("session")) if settled else 0
+        jobs = pending_jobs(m.get("session")) if settled else []
         unsent = unanswered(m) if settled else 0
         if not jobs and not unsent:
             forget_answered(name, len(m.get("sent") or []))
@@ -1294,8 +1322,10 @@ def await_pane(name, timeout):
 def say_paused(name, jobs, unsent):
     """Say why a settled pane may not have given its final message yet. Returns how the wait ended."""
     if jobs:
-        print(f"{name}: paused with {jobs} background job(s) still running, so this may not be its final message. "
-              "If it looks finished, Claude may have changed how its transcript records jobs")
+        print(f"{name}: paused with {len(jobs)} background job(s) still running: {', '.join(jobs)}. "
+              "If its message below is a finished report, it may have left these running on purpose, such as "
+              "a watcher; if it says it is waiting on them, it is not done yet. If none of them is still running, "
+              "Claude may have changed how its transcript records jobs")
         return "paused"
     print(f"{name}: has not answered {unsent} message(s) sent to it, so this may not be its final message. "
           "Check its pane: the message may still be queued, or Claude may have changed how its transcript records them")
